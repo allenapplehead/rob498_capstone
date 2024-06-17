@@ -2,120 +2,225 @@
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from geometry_msgs.msg import Pose, PoseStamped
+from mavros_msgs.msg import State
+from mavros_msgs.srv import CommandBool, SetMode
 from std_srvs.srv import Trigger
-from geometry_msgs.msg import PoseStamped, TwistStamped
+
+HOVER_HEIGHT = 0.5
 
 class CommNode(Node):
     def __init__(self):
-        super().__init__('rob498_drone_9')
-
-        # Publishers
-        self.pose_publisher = self.create_publisher(PoseStamped, '/rob498/posdes', 10)
-        self.shutdown_publisher = self.create_publisher(TwistStamped, '/rob498/emergency_shutdown', 10)
-
+        super().__init__('rob498_jinglers')
+        
+        # State variables
+        self.mode = "NONE"
+        self.local_pose = Pose()
+        self.curr_state = State()
+        self.current_setpoint = PoseStamped()
+        self.last_req = self.get_clock().now()
+        
+        # QoS profile for MAVROS compatibility
+        qos_profile = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10
+        )
+        
         # Subscribers
-        self.create_subscription(PoseStamped, '/mavros/vision_pose/pose', self.vision_pose_callback, 10)
-
+        self.state_sub = self.create_subscription(
+            State,
+            'mavros/state',
+            self.state_callback,
+            qos_profile
+        )
+        
+        self.local_pos_sub = self.create_subscription(
+            PoseStamped,
+            'mavros/local_position/pose',  # current pose
+            self.pose_callback,
+            qos_profile
+        )
+        
+        # Publisher
+        self.local_pos_pub = self.create_publisher(
+            PoseStamped,
+            'mavros/setpoint_position/local',  # target pose
+            10
+        )
+        
         # Services
-        self.srv_launch = self.create_service(Trigger, 'rob498_drone_9/comm/launch', self.callback_launch)
-        self.srv_test = self.create_service(Trigger, 'rob498_drone_9/comm/test', self.callback_test)
-        self.srv_land = self.create_service(Trigger, 'rob498_drone_9/comm/land', self.callback_land)
-        self.srv_abort = self.create_service(Trigger, 'rob498_drone_9/comm/abort', self.callback_abort)
+        self.srv_launch = self.create_service(
+            Trigger,
+            'rob498_drone_9/comm/launch',
+            self.callback_launch
+        )
+        
+        self.srv_test = self.create_service(
+            Trigger,
+            'rob498_drone_9/comm/test',
+            self.callback_test
+        )
+        
+        self.srv_land = self.create_service(
+            Trigger,
+            'rob498_drone_9/comm/land',
+            self.callback_land
+        )
+        
+        self.srv_abort = self.create_service(
+            Trigger,
+            'rob498_drone_9/comm/abort',
+            self.callback_abort
+        )
+        
+        # Service client for arming
+        self.arming_client = self.create_client(CommandBool, 'mavros/cmd/arming')
+        
+        # Timer for publishing setpoints at 20Hz
+        self.timer = self.create_timer(0.05, self.timer_callback)
+        
+        self.get_logger().info('CommNode initialized')
 
-        self.initial_pose = None  # Store initial pose
-        self.get_logger().info("CommNode Initialized. Waiting for initial pose...")
+        
+        self.hover = None
+        self.landing = None
 
-    def vision_pose_callback(self, msg):
-        """Stores the first received pose as the initial position."""
-        if self.initial_pose is None:
-            self.initial_pose = msg.pose
-            self.publish_position(self.initial_pose.position.x, self.initial_pose.position.y, self.initial_pose.position.z)
-            self.get_logger().info(f"Initial pose recorded and set: x={self.initial_pose.position.x}, y={self.initial_pose.position.y}, z={self.initial_pose.position.z}")
 
+    def state_callback(self, msg):
+        self.curr_state = msg
+    
+    def pose_callback(self, msg):
+        self.local_pose = msg.pose
+    
     def callback_launch(self, request, response):
-        """Takes off to 1.5m above the initial pose."""
-        if self.initial_pose is None:
-            response.success = False
-            response.message = "Initial pose not received yet."
-            return response
-
-        # rs
-        target_z = self.initial_pose.position.z + 1.49 # tune this as needed
-        # vicon
-        #target_z = 1.5 # tune this as needed
-        self.publish_position(self.initial_pose.position.x, self.initial_pose.position.y, target_z)
-        self.get_logger().info(f"Launch Requested. Target altitude: {target_z}m")
-
+        self.mode = "LAUNCH"
+        # self.landing_z = 0.5
+        self.get_logger().info('Launch Requested. Your drone should take off.')
         response.success = True
-        response.message = "Drone taking off."
+        response.message = ''
         return response
-
+    
     def callback_test(self, request, response):
-        """Handles test start command."""
-        self.get_logger().info("Test Requested. Starting test sequence.")
+        self.mode = "TEST"
+        self.get_logger().info('Test Requested. Your drone should perform the required tasks. Recording starts now.')
         response.success = True
-        response.message = "Test has started. Recording data."
+        response.message = ''
         return response
-
+    
     def callback_land(self, request, response):
-        """Descends back to the initial altitude."""
-        if self.initial_pose is None:
-            response.success = False
-            response.message = "Initial pose not received yet."
-            return response
-
-        self.publish_position(self.initial_pose.position.x, self.initial_pose.position.y, self.initial_pose.position.z-0.05)
-        self.get_logger().info(f"Landing Requested. Returning to z={self.initial_pose.position.z}m")
-
+        self.mode = "LAND"
+        self.get_logger().info('Land Requested. Your drone should land.')
         response.success = True
-        response.message = "Drone is landing."
+        response.message = ''
         return response
-
+    
     def callback_abort(self, request, response):
-        """Handles emergency abort by cutting thrust immediately."""
-        self.get_logger().warn("ABORT Requested! Cutting all thrust.")
-        if self.initial_pose is None:
-            response.success = False
-            response.message = "Initial pose not received yet."
-            return response
-
-        self.publish_position(self.initial_pose.position.x, self.initial_pose.position.y, self.initial_pose.position.z)
-        self.get_logger().info(f"Landing Requested. Returning to z={self.initial_pose.position.z}m")
-
+        self.mode = "ABORT"
+        self.get_logger().info('Abort Requested. Your drone should land immediately due to safety considerations')
         response.success = True
-        '''
-        stop_msg = TwistStamped()
-        stop_msg.header.stamp = self.get_clock().now().to_msg()
-        stop_msg.header.frame_id = "map"
-        stop_msg.twist.linear.x = 0.0
-        stop_msg.twist.linear.y = 0.0
-        stop_msg.twist.linear.z = 0.0
-        stop_msg.twist.angular.x = 0.0
-        stop_msg.twist.angular.y = 0.0
-        stop_msg.twist.angular.z = 0.0
-
-        self.shutdown_publisher.publish(stop_msg)
-
-        response.success = True
-        '''
-        response.message = "Emergency shutdown command sent. Drone should land immediately."
+        response.message = ''
         return response
+    
+    def timer_callback(self):
+        """Main control loop running at 20Hz"""
+        
+        if self.mode == "NONE":
+            # Do nothing, wait for a command
+            return
+        
+        elif self.mode in ["LAUNCH", "TEST"]:
+            # Check if local pose is initialized
+            if self.local_pose.position.x == 0 and self.local_pose.position.y == 0 and self.local_pose.position.z == 0:
+                if self.local_pose.orientation.w == 0:  # Uninitialized quaternion
+                    self.get_logger().warn("ERROR: current_local_pose not initialized.", throttle_duration_sec=1.0)
+                    return
+            
+            # Set target position
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            #pose.pose.position.x = 0.0
+            #pose.pose.position.y = 0.0
+            if self.hover is None:
+                self.hover = (self.local_pose.position.z + HOVER_HEIGHT, 
+                        self.local_pose.position.y, 
+                        self.local_pose.position.x,
+                        self.local_pose.orientation.z, 
+                        self.local_pose.orientation.y, 
+                        self.local_pose.orientation.x, 
+                        self.local_pose.orientation.w
+                    )
+            
+            pose.pose.position.z, pose.pose.position.y, pose.pose.position.x, pose.pose.orientation.z, pose.pose.orientation.y, pose.pose.orientation.x, pose.pose.orientation.w = self.hover
 
-    def publish_position(self, x, y, z):
-        """Publishes a new desired position."""
-        pos_msg = PoseStamped()
-        pos_msg.header.stamp = self.get_clock().now().to_msg()
-        pos_msg.header.frame_id = "map"
-        pos_msg.pose.position.x = x
-        pos_msg.pose.position.y = y
-        pos_msg.pose.position.z = z
-        self.pose_publisher.publish(pos_msg)
+            self.local_pos_pub.publish(pose)
+        
+        elif self.mode == "LAND":
+            # Gradually decrease altitude
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            
+            if self.hover is not None:
+                landz, pose.pose.position.y, pose.pose.position.x, pose.pose.orientation.z, pose.pose.orientation.y, pose.pose.orientation.x, pose.pose.orientation.w = self.hover
+            
+                if not hasattr(self, "landing_z"): # Only on first iteration
+                    self.landing_z = landz
+
+                self.landing_z = max(self.landing_z - 0.025, landz - HOVER_HEIGHT - 0.05)
+
+                pose.pose.position.z = self.landing_z
+            
+            else:
+                pass
+            
+
+            self.local_pos_pub.publish(pose)
+        
+        elif self.mode == "ABORT":
+            # Emergency landing
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            pose.pose.position.x = 0.0
+            pose.pose.position.y = 0.0
+            pose.pose.position.z = 0.0
+            
+            pose.pose.orientation.x = self.local_pose.orientation.x
+            pose.pose.orientation.y = self.local_pose.orientation.y
+            pose.pose.orientation.z = self.local_pose.orientation.z
+            pose.pose.orientation.w = self.local_pose.orientation.w
+            
+            self.local_pos_pub.publish(pose)
+            
+            # Send disarm command every 5 seconds
+            current_time = self.get_clock().now()
+            if self.curr_state.armed and (current_time - self.last_req).nanoseconds > 5e9:
+                if self.arming_client.service_is_ready():
+                    request = CommandBool.Request()
+                    request.value = False
+                    future = self.arming_client.call_async(request)
+                    future.add_done_callback(self.disarm_callback)
+                    self.last_req = current_time
+    
+    def disarm_callback(self, future):
+        try:
+            response = future.result()
+            if response.success:
+                self.get_logger().info("Vehicle disarmed")
+        except Exception as e:
+            self.get_logger().error(f"Disarm service call failed: {e}")
+
 
 def main(args=None):
     rclpy.init(args=args)
     node = CommNode()
     rclpy.spin(node)
+    node.destroy_node()
     rclpy.shutdown()
+
 
 if __name__ == "__main__":
     main()

@@ -33,8 +33,8 @@ class T265ToVisionPose(Node):
         # Transfer Position (X, Y, Z)
         # Note: T265 usually outputs ENU. If your drone flies 
         # erratically, you may need to swap Y and Z or negate axes.
-        vision_msg.pose.position.x = msg.pose.pose.position.x
-        vision_msg.pose.position.y = msg.pose.pose.position.y
+        vision_msg.pose.position.x = -1 * msg.pose.pose.position.x
+        vision_msg.pose.position.y = -1 * msg.pose.pose.position.y
         vision_msg.pose.position.z = msg.pose.pose.position.z
 
         # Transfer Orientation (Quaternion)
