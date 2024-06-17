@@ -11,7 +11,7 @@ from std_srvs.srv import Empty
 
 class CommNode(Node):
     def __init__(self):
-        super().__init__('rob498_drone_12')
+        super().__init__('rob498_jinglers')
         
         # State variables
         self.mode = "NONE"
