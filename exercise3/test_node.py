@@ -64,9 +64,9 @@ class GCSTestNode(Node):
         
         for x, y, z in points:
             p = Pose()
-            p.position.x = x
-            p.position.y = y
-            p.position.z = z
+            p.position.x = float(x)
+            p.position.y = float(y)
+            p.position.z = float(z)
             # Orientation is ignored by your comm_node, so we leave it as default
             msg.poses.append(p)
             
