@@ -27,7 +27,7 @@ import math
 # Tuning parameters
 # ---------------------------------------------------------------------------
 HOVER_HEIGHT      = 0.50   # metres above take-off point
-WAYPOINT_RADIUS   = 0.20   # metres – considered "arrived" when within this radius
+WAYPOINT_RADIUS   = 0.10   # metres – considered "arrived" when within this radius
 CONTROL_RATE_HZ   = 20     # timer frequency
 LAND_STEP         = 0.025  # metres descended per control tick during LAND
 
@@ -51,7 +51,7 @@ class CommNode(Node):
         self.landing_z     = None
 
         # TEST / waypoint state
-        self.waypoints     = []                 # list of (x, y, z) tuples
+        self.waypoints     = None                 # list of (x, y, z) tuples
         self.wp_index      = 0                  # index of current waypoint target
 
         # ------------------------------------------------------------------
@@ -156,6 +156,9 @@ class CommNode(Node):
           position.z              – desired flight altitude for that waypoint
         Orientation is ignored; the drone keeps its current yaw throughout.
         """
+        if self.waypoints is not None:
+            return
+
         self.waypoints = [
             (p.position.x, p.position.y, p.position.z)
             for p in msg.poses

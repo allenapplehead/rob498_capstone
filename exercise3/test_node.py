@@ -55,11 +55,20 @@ class GCSTestNode(Node):
         msg.header.stamp = self.get_clock().now().to_msg()
         
         # Define a 1x1 meter area, staying at the 0.5m hover altitude
+        #points = [
+        #    (1, 0.0, 0.3),  # WP 1
+        #    (1, 1, 0.5),  # WP 2
+        #    (0, 1.2, 0.3),  # WP 3
+        #    (1, 1.2, 0.5)   # WP 4
+        #]
         points = [
-            (1, 0.0, 0.3),  # WP 1
-            (1, 1, 0.5),  # WP 2
-            (0, 1.2, 0.3),  # WP 3
-            (1, 1.2, 0.5)   # WP 4
+            (-2.3, 2.3, 0.5),
+            (0, 2.3, 0.5),
+            (2.8, 2.3, 0.5), 
+            (1.5, 0.1, 0.5),
+            (2, -2.3, 0.5),
+            (1, -2.8, 0.5),
+            (-2.5, -2.5, 0.5)
         ]
         
         for x, y, z in points:
