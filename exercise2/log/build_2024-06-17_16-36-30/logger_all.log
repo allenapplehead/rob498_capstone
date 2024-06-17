@@ -1,0 +1,78 @@
+[1.321s] DEBUG:colcon:Command line arguments: ['/usr/bin/colcon', 'build']
+[1.322s] DEBUG:colcon:Parsed command line arguments: Namespace(allow_overriding=[], ament_cmake_args=None, base_paths=['.'], build_base='build', catkin_cmake_args=None, catkin_skip_building_tests=False, cmake_args=None, cmake_clean_cache=False, cmake_clean_first=False, cmake_force_configure=False, cmake_target=None, cmake_target_skip_unavailable=False, continue_on_error=False, event_handlers=None, executor='parallel', ignore_user_meta=False, install_base='install', log_base=None, log_level=None, main=<bound method BuildVerb.main of <colcon_core.verb.build.BuildVerb object at 0x7f8d77fa00>>, merge_install=False, metas=['./colcon.meta'], packages_above=None, packages_above_and_dependencies=None, packages_above_depth=None, packages_end=None, packages_ignore=None, packages_ignore_regex=None, packages_select=None, packages_select_build_failed=False, packages_select_by_dep=None, packages_select_regex=None, packages_select_test_failures=False, packages_skip=None, packages_skip_build_finished=False, packages_skip_by_dep=None, packages_skip_regex=None, packages_skip_test_passed=False, packages_skip_up_to=None, packages_start=None, packages_up_to=None, packages_up_to_regex=None, parallel_workers=4, paths=None, symlink_install=False, test_result_base=None, verb_extension=<colcon_core.verb.build.BuildVerb object at 0x7f8d77fa00>, verb_name='build', verb_parser=<colcon_defaults.argument_parser.defaults.DefaultArgumentsDecorator object at 0x7f8d722040>)
+[2.353s] Level 1:colcon.colcon_core.package_discovery:discover_packages(colcon_meta) check parameters
+[2.354s] Level 1:colcon.colcon_core.package_discovery:discover_packages(recursive) check parameters
+[2.354s] Level 1:colcon.colcon_core.package_discovery:discover_packages(ignore) check parameters
+[2.354s] Level 1:colcon.colcon_core.package_discovery:discover_packages(path) check parameters
+[2.354s] Level 1:colcon.colcon_core.package_discovery:discover_packages(colcon_meta) discover
+[2.355s] Level 1:colcon.colcon_core.package_discovery:discover_packages(recursive) discover
+[2.355s] INFO:colcon.colcon_core.package_discovery:Crawling recursively for packages in '/home/jetson/ros2_ws/src/jinglers/exercise2'
+[2.355s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['ignore', 'ignore_ament_install']
+[2.356s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'ignore'
+[2.356s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'ignore_ament_install'
+[2.356s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['colcon_pkg']
+[2.356s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'colcon_pkg'
+[2.356s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['colcon_meta']
+[2.357s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'colcon_meta'
+[2.357s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['ros']
+[2.357s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'ros'
+[2.456s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['cmake', 'python']
+[2.456s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'cmake'
+[2.457s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'python'
+[2.457s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extensions ['python_setup_py']
+[2.457s] Level 1:colcon.colcon_core.package_identification:_identify(.) by extension 'python_setup_py'
+[2.458s] Level 1:colcon.colcon_core.package_identification:_identify(build) by extensions ['ignore', 'ignore_ament_install']
+[2.458s] Level 1:colcon.colcon_core.package_identification:_identify(build) by extension 'ignore'
+[2.458s] Level 1:colcon.colcon_core.package_identification:_identify(build) ignored
+[2.459s] Level 1:colcon.colcon_core.package_identification:_identify(install) by extensions ['ignore', 'ignore_ament_install']
+[2.459s] Level 1:colcon.colcon_core.package_identification:_identify(install) by extension 'ignore'
+[2.460s] Level 1:colcon.colcon_core.package_identification:_identify(install) ignored
+[2.460s] Level 1:colcon.colcon_core.package_identification:_identify(log) by extensions ['ignore', 'ignore_ament_install']
+[2.461s] Level 1:colcon.colcon_core.package_identification:_identify(log) by extension 'ignore'
+[2.461s] Level 1:colcon.colcon_core.package_identification:_identify(log) ignored
+[2.462s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['ignore', 'ignore_ament_install']
+[2.462s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'ignore'
+[2.462s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'ignore_ament_install'
+[2.463s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['colcon_pkg']
+[2.463s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'colcon_pkg'
+[2.463s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['colcon_meta']
+[2.463s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'colcon_meta'
+[2.463s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['ros']
+[2.464s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'ros'
+[2.464s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['cmake', 'python']
+[2.464s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'cmake'
+[2.465s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'python'
+[2.465s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extensions ['python_setup_py']
+[2.465s] Level 1:colcon.colcon_core.package_identification:_identify(trash) by extension 'python_setup_py'
+[2.465s] Level 1:colcon.colcon_core.package_discovery:discover_packages(recursive) using defaults
+[2.466s] Level 1:colcon.colcon_core.package_discovery:discover_packages(ignore) discover
+[2.466s] Level 1:colcon.colcon_core.package_discovery:discover_packages(ignore) using defaults
+[2.466s] Level 1:colcon.colcon_core.package_discovery:discover_packages(path) discover
+[2.466s] Level 1:colcon.colcon_core.package_discovery:discover_packages(path) using defaults
+[2.572s] Level 1:colcon.colcon_core.package_discovery:discover_packages(prefix_path) check parameters
+[2.572s] Level 1:colcon.colcon_core.package_discovery:discover_packages(prefix_path) discover
+[2.586s] DEBUG:colcon.colcon_installed_package_information.package_discovery:Found 1 installed packages in /home/jetson/ros2_ws/install
+[2.593s] DEBUG:colcon.colcon_installed_package_information.package_discovery:Found 266 installed packages in /opt/ros/foxy
+[2.603s] Level 1:colcon.colcon_core.package_discovery:discover_packages(prefix_path) using defaults
+[2.963s] INFO:colcon.colcon_core.executor:Executing jobs using 'parallel' executor
+[2.967s] DEBUG:colcon.colcon_parallel_executor.executor.parallel:run_until_complete
+[2.968s] DEBUG:colcon.colcon_parallel_executor.executor.parallel:closing loop
+[2.968s] DEBUG:colcon.colcon_parallel_executor.executor.parallel:loop closed
+[2.968s] DEBUG:colcon.colcon_parallel_executor.executor.parallel:run_until_complete finished with '0'
+[2.968s] DEBUG:colcon.colcon_core.event_reactor:joining thread
+[2.990s] INFO:colcon.colcon_core.plugin_system:Skipping extension 'colcon_notification.desktop_notification.terminal_notifier': Not used on non-Darwin systems
+[2.990s] INFO:colcon.colcon_core.plugin_system:Skipping extension 'colcon_notification.desktop_notification.win32': Not used on non-Windows systems
+[2.991s] INFO:colcon.colcon_notification.desktop_notification:Sending desktop notification using 'notify2'
+[3.039s] DEBUG:colcon.colcon_notification.desktop_notification.notify2:Failed to initialize notify2: org.freedesktop.DBus.Error.Spawn.ChildExited: Process org.freedesktop.Notifications exited with status 1
+[3.044s] DEBUG:colcon.colcon_core.event_reactor:joined thread
+[3.061s] INFO:colcon.colcon_core.plugin_system:Skipping extension 'colcon_core.shell.bat': Not used on non-Windows systems
+[3.062s] INFO:colcon.colcon_core.shell:Creating prefix script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/local_setup.ps1'
+[3.068s] INFO:colcon.colcon_core.shell:Creating prefix util module '/home/jetson/ros2_ws/src/jinglers/exercise2/install/_local_setup_util_ps1.py'
+[3.075s] INFO:colcon.colcon_core.shell:Creating prefix chain script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/setup.ps1'
+[3.080s] INFO:colcon.colcon_core.shell:Creating prefix script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/local_setup.sh'
+[3.084s] INFO:colcon.colcon_core.shell:Creating prefix util module '/home/jetson/ros2_ws/src/jinglers/exercise2/install/_local_setup_util_sh.py'
+[3.086s] INFO:colcon.colcon_core.shell:Creating prefix chain script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/setup.sh'
+[3.091s] INFO:colcon.colcon_core.shell:Creating prefix script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/local_setup.bash'
+[3.094s] INFO:colcon.colcon_core.shell:Creating prefix chain script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/setup.bash'
+[3.100s] INFO:colcon.colcon_core.shell:Creating prefix script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/local_setup.zsh'
+[3.104s] INFO:colcon.colcon_core.shell:Creating prefix chain script '/home/jetson/ros2_ws/src/jinglers/exercise2/install/setup.zsh'
