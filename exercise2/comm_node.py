@@ -8,7 +8,7 @@ from mavros_msgs.msg import State
 from mavros_msgs.srv import CommandBool, SetMode
 from std_srvs.srv import Trigger
 
-HOVER_HEIGHT = 0.5
+HOVER_HEIGHT = 0.38
 
 class CommNode(Node):
     def __init__(self):

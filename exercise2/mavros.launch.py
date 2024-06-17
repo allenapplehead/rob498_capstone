@@ -14,7 +14,7 @@ def generate_launch_description():
         #
         DeclareLaunchArgument(
             name="gcs_url",
-            default_value="udp://@192.168.191.78:14550"
+            #default_value="udp://@192.168.191.78:14550"
         ),
         #
         DeclareLaunchArgument(
