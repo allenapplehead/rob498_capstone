@@ -29,12 +29,12 @@ def generate_launch_description():
         #
         DeclareLaunchArgument(
             name="pluginlists_yaml",
-            default_value=get_package_share_directory("px4_autonomy_modules") + "/launch/px4_pluginlists.yaml"
+            default_value=get_package_share_directory("jinglers") + "/launch/px4_pluginlists.yaml"
         ),
         #
         DeclareLaunchArgument(
             name="config_yaml",
-            default_value=get_package_share_directory("px4_autonomy_modules") + "/launch/px4_config.yaml"
+            default_value=get_package_share_directory("jinglers") + "/launch/px4_config.yaml"
         ),
         #
         DeclareLaunchArgument(
