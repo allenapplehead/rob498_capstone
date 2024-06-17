@@ -10,7 +10,7 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 class TransformToPoseRedirectNode(Node):
     def __init__(self):
         super().__init__('transform_to_pose_redirector')
-        self.sys = 'jing'
+        self.sys = 'rs'
         if self.sys == 'vicon':
             # Subscriber to "/vicon/ROB498_Drone/ROB498_Drone" (PoseStamped)
             self.subscription = self.create_subscription(
@@ -62,7 +62,7 @@ class TransformToPoseRedirectNode(Node):
         else:
             pose_msg.pose.position.x = -1 * msg.pose.pose.position.x
             pose_msg.pose.position.y = -1 * msg.pose.pose.position.y
-            pose_msg.pose.position.z = msg.pose.pose.position.z
+            pose_msg.pose.position.z = msg.pose.pose.position.z + 0.1
             pose_msg.pose.orientation = msg.pose.pose.orientation
 
         #self.get_logger().info("Received transform, redirecting as PoseStamped")
