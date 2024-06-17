@@ -10,7 +10,7 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 class TransformToPoseRedirectNode(Node):
     def __init__(self):
         super().__init__('transform_to_pose_redirector')
-        self.sys = 'vicon'
+        self.sys = 'camera'
         print(self.sys)
         if self.sys == 'vicon':
             # Subscriber to "/vicon/ROB498_Drone/ROB498_Drone" (PoseStamped)
