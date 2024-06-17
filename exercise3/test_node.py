@@ -56,10 +56,10 @@ class GCSTestNode(Node):
         
         # Define a 1x1 meter area, staying at the 0.5m hover altitude
         points = [
-            (0.5, 0.0, 0.3),  # WP 1
-            (0.5, 0.5, 0.3),  # WP 2
-            (0.0, 0.5, 0.3),  # WP 3
-            (0.0, 0.0, 0.3)   # WP 4
+            (1, 0.0, 0.3),  # WP 1
+            (1, 1, 0.5),  # WP 2
+            (0, 1.2, 0.3),  # WP 3
+            (1, 1.2, 0.5)   # WP 4
         ]
         
         for x, y, z in points:
