@@ -57,6 +57,8 @@ def q_rotate(q, v):
 
 def transform_point(p, trans, rot):
     """Transform point p using translation trans and rotation rot."""
+    # test
+    return (p[0], p[1], p[2])
     pr = q_rotate(rot, p)
     return (pr[0] + trans[0], pr[1] + trans[1], pr[2] + trans[2])
 
@@ -202,7 +204,7 @@ class VoxelmapImproved(Node):
         # Parameters
         # ------------------------------------------------------------------
         self.declare_parameter('voxel_size',       0.1)
-        self.declare_parameter('input_topic',      '/points')
+        self.declare_parameter('input_topic',      '/points2')
         self.declare_parameter('min_range',        0.5)
         self.declare_parameter('max_range',        3.0)
         self.declare_parameter('min_z',            0.1)

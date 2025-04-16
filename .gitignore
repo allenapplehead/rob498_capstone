@@ -13,9 +13,13 @@ cmake_install.cmake
 Makefile
 *.cmake
 !CMakeLists.txt
+CMakeLists_save.txt
 
 # Test output images
 *_output.png
+
+# bags
+bags/
 
 # env
 .env
