@@ -126,7 +126,7 @@ class PointCloudFusionVisualizer(Node):
             depth=10
         )
 
-        self.create_subscription(PointCloud2, '/points', self._cloud_cb, qos_profile)
+        self.create_subscription(PointCloud2, '/points2', self._cloud_cb, qos_profile)
         self.create_subscription(Odometry, '/camera/pose/sample', self._pose_cb, qos_profile)
 
     def _cloud_cb(self, msg: PointCloud2):

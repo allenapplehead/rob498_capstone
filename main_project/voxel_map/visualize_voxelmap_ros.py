@@ -170,7 +170,7 @@ class VoxelMapVisualizer(Node):
         self.get_logger().info(f'[OK] Saved static PNG to {out_path.name}')
         
         self.get_logger().info('Opening interactive 3D pyplot window! You can pan and rotate...')
-        plt.show()
+        #plt.show()
 
 
 def main(args=None):
