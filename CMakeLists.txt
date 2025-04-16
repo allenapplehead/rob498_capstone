@@ -15,30 +15,30 @@ find_package(sensor_msgs REQUIRED)
 find_package(mavros REQUIRED)
 find_package(mavros_extras REQUIRED)
 
- install(
-   PROGRAMS exercise2/redirect_pose.py
-   PROGRAMS exercise2/comm_node.py
-   PROGRAMS exercise2/drone_controller.py
-   PROGRAMS recovery/detect_target.py
-   PROGRAMS recovery/recovery.py
-   PROGRAMS recovery/visual_servo.py
-   PROGRAMS recovery/pub_img.py
-   PROGRAMS recovery/display_image.py
-   DESTINATION lib/${PROJECT_NAME}/
- )
+install(PROGRAMS
+  exercise2/redirect_pose.py
+  exercise2/comm_node.py
+  exercise2/drone_controller.py
+  recovery/detect_target.py
+  recovery/recovery.py
+  recovery/visual_servo.py
+  recovery/pub_img.py
+  recovery/display_image.py
+  DESTINATION lib/${PROJECT_NAME}/
+)
 
- install(
-   PROGRAMS main_project/comm_node.py
-   PROGRAMS main_project/drone_controller.py
-   PROGRAMS main_project/redirect_pose.py
-   PROGRAMS main_project/mavros.launch.py
-   PROGRAMS main_project/pointcloud_to_voxelmap.py
-   PROGRAMS main_project/motion_planner/motion_planner.py
-   PROGRAMS main_project/motion_planner/fast_motion_planner.py
-   PROGRAMS main_project/motion_planner/visualize_plan.py
-   PROGRAMS main_project/improved_voxelmap.py
-   DESTINATION lib/${PROJECT_NAME}/
- )
+install(PROGRAMS
+  main_project/comm_node.py
+  main_project/drone_controller.py
+  main_project/redirect_pose.py
+  main_project/mavros.launch.py
+  main_project/pointcloud_to_voxelmap.py
+  main_project/motion_planner/motion_planner.py
+  main_project/motion_planner/fast_motion_planner.py
+  main_project/motion_planner/visualize_plan.py
+  main_project/improved_voxelmap.py
+  DESTINATION lib/${PROJECT_NAME}/
+)
 
 install(
   DIRECTORY launch
