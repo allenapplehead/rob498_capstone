@@ -1,178 +1,206 @@
-#! /usr/bin/env python
+#!/usr/bin/env python3
 
-import rospy
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped
 from mavros_msgs.msg import State
-from mavros_msgs.srv import CommandBool, CommandBoolRequest, SetMode, SetModeRequest
-from std_srvs.srv import Empty, EmptyResponse
+from mavros_msgs.srv import CommandBool, SetMode
+from std_srvs.srv import Empty
 
-# Global mode variable
-MODE = "NONE"
-LOCAL_POSE = PoseStamped()
 
-# Get states from MAVLink
-CURR_STATE = State()
+class CommNode(Node):
+    def __init__(self):
+        super().__init__('rob498_drone_12')
+        
+        # State variables
+        self.mode = "NONE"
+        self.local_pose = PoseStamped()
+        self.curr_state = State()
+        self.current_setpoint = PoseStamped()
+        self.last_req = self.get_clock().now()
+        
+        # QoS profile for MAVROS compatibility
+        qos_profile = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10
+        )
+        
+        # Subscribers
+        self.state_sub = self.create_subscription(
+            State,
+            'mavros/state',
+            self.state_callback,
+            qos_profile
+        )
+        
+        self.local_pos_sub = self.create_subscription(
+            PoseStamped,
+            'mavros/local_position/pose',
+            self.pose_callback,
+            qos_profile
+        )
+        
+        # Publisher
+        self.local_pos_pub = self.create_publisher(
+            PoseStamped,
+            'mavros/setpoint_position/local',
+            10
+        )
+        
+        # Services
+        self.srv_launch = self.create_service(
+            Empty,
+            'rob498_drone_12/comm/launch',
+            self.callback_launch
+        )
+        
+        self.srv_test = self.create_service(
+            Empty,
+            'rob498_drone_12/comm/test',
+            self.callback_test
+        )
+        
+        self.srv_land = self.create_service(
+            Empty,
+            'rob498_drone_12/comm/land',
+            self.callback_land
+        )
+        
+        self.srv_abort = self.create_service(
+            Empty,
+            'rob498_drone_12/comm/abort',
+            self.callback_abort
+        )
+        
+        # Service client for arming
+        self.arming_client = self.create_client(CommandBool, 'mavros/cmd/arming')
+        
+        # Timer for publishing setpoints at 20Hz
+        self.timer = self.create_timer(0.05, self.timer_callback)
+        
+        self.get_logger().info('CommNode initialized')
+    
+    def state_callback(self, msg):
+        self.curr_state = msg
+    
+    def pose_callback(self, msg):
+        self.local_pose = msg.pose
+    
+    def callback_launch(self, request, response):
+        self.mode = "LAUNCH"
+        self.get_logger().info('Launch Requested. Your drone should take off.')
+        return response
+    
+    def callback_test(self, request, response):
+        self.mode = "TEST"
+        self.get_logger().info('Test Requested. Your drone should perform the required tasks. Recording starts now.')
+        return response
+    
+    def callback_land(self, request, response):
+        self.mode = "LAND"
+        self.get_logger().info('Land Requested. Your drone should land.')
+        return response
+    
+    def callback_abort(self, request, response):
+        self.mode = "ABORT"
+        self.get_logger().info('Abort Requested. Your drone should land immediately due to safety considerations')
+        return response
+    
+    def timer_callback(self):
+        """Main control loop running at 20Hz"""
+        
+        if self.mode == "NONE":
+            # Do nothing, wait for a command
+            return
+        
+        elif self.mode in ["LAUNCH", "TEST"]:
+            # Check if local pose is initialized
+            if self.local_pose.position.x == 0 and self.local_pose.position.y == 0 and self.local_pose.position.z == 0:
+                if self.local_pose.orientation.w == 0:  # Uninitialized quaternion
+                    self.get_logger().warn("ERROR: current_local_pose not initialized.", throttle_duration_sec=1.0)
+                    return
+            
+            # Set target position
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            pose.pose.position.x = 0.0
+            pose.pose.position.y = 0.0
+            pose.pose.position.z = 1.1
+            
+            pose.pose.orientation.x = self.local_pose.orientation.x
+            pose.pose.orientation.y = self.local_pose.orientation.y
+            pose.pose.orientation.z = self.local_pose.orientation.z
+            pose.pose.orientation.w = self.local_pose.orientation.w
+            
+            self.local_pos_pub.publish(pose)
+        
+        elif self.mode == "LAND":
+            # Gradually decrease altitude
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            pose.pose.position.x = 0.0
+            pose.pose.position.y = 0.0
+            
+            # Decrease altitude
+            if not hasattr(self, 'landing_z'):
+                self.landing_z = 1.1
+            
+            self.landing_z = max(self.landing_z / 1.5, 0.2)
+            pose.pose.position.z = self.landing_z
+            
+            pose.pose.orientation.x = self.local_pose.orientation.x
+            pose.pose.orientation.y = self.local_pose.orientation.y
+            pose.pose.orientation.z = self.local_pose.orientation.z
+            pose.pose.orientation.w = self.local_pose.orientation.w
+            
+            self.local_pos_pub.publish(pose)
+        
+        elif self.mode == "ABORT":
+            # Emergency landing
+            pose = PoseStamped()
+            pose.header.stamp = self.get_clock().now().to_msg()
+            pose.header.frame_id = "map"
+            pose.pose.position.x = 0.0
+            pose.pose.position.y = 0.0
+            pose.pose.position.z = 0.0
+            
+            pose.pose.orientation.x = self.local_pose.orientation.x
+            pose.pose.orientation.y = self.local_pose.orientation.y
+            pose.pose.orientation.z = self.local_pose.orientation.z
+            pose.pose.orientation.w = self.local_pose.orientation.w
+            
+            self.local_pos_pub.publish(pose)
+            
+            # Send disarm command every 5 seconds
+            current_time = self.get_clock().now()
+            if self.curr_state.armed and (current_time - self.last_req).nanoseconds > 5e9:
+                if self.arming_client.wait_for_service(timeout_sec=1.0):
+                    request = CommandBool.Request()
+                    request.value = False
+                    future = self.arming_client.call_async(request)
+                    future.add_done_callback(self.disarm_callback)
+                    self.last_req = current_time
+    
+    def disarm_callback(self, future):
+        try:
+            response = future.result()
+            if response.success:
+                self.get_logger().info("Vehicle disarmed")
+        except Exception as e:
+            self.get_logger().error(f"Disarm service call failed: {e}")
 
-def state_cb(msg):
-    global CURR_STATE
-    CURR_STATE = msg
 
-# Callback handlers
-def handle_launch():
-    global MODE
-    MODE = "LAUNCH"
-    print('Launch Requested. Your drone should take off.')
-
-def handle_test():
-    global MODE
-    MODE = "TEST"
-    print('Test Requested. Your drone should perform the required tasks. Recording starts now.')
-
-def handle_land():
-    global MODE
-    MODE = "LAND"
-    print('Land Requested. Your drone should land.')
-
-def handle_abort():
-    global MODE
-    MODE = "ABORT"
-    print('Abort Requested. Your drone should land immediately due to safety considerations')
-
-def pose_cb(msg):
-    global LOCAL_POSE
-    LOCAL_POSE = msg.pose
-
-# Service callbacks
-def callback_launch(request):
-    handle_launch()
-    return EmptyResponse()
-
-def callback_test(request):
-    handle_test()
-    return EmptyResponse()
-
-def callback_land(request):
-    handle_land()
-    return EmptyResponse()
-
-def callback_abort(request):
-    handle_abort()
-    return EmptyResponse()
+def main(args=None):
+    rclpy.init(args=args)
+    node = CommNode()
+    rclpy.spin(node)
+    node.destroy_node()
+    rclpy.shutdown()
 
 
 if __name__ == "__main__":
-
-    #global LOCAL_POSE
-    #global MODE
-    #global CURR_STATE
-
-    node_name = "rob498_drone_12"
-
-    rospy.init_node(node_name)
-
-    state_sub = rospy.Subscriber("mavros/state", State, callback = state_cb)
-
-    local_pos_sub = rospy.Subscriber("mavros/local_position/pose", PoseStamped , callback = pose_cb) 
-
-    local_pos_pub = rospy.Publisher("mavros/setpoint_position/local", PoseStamped, queue_size=10)
-
-    # Challenge 2 Services
-    srv_launch = rospy.Service(node_name + '/comm/launch', Empty, callback_launch)
-
-    srv_test = rospy.Service(node_name + '/comm/test', Empty, callback_test)
-
-    srv_land = rospy.Service(node_name + '/comm/land', Empty, callback_land)
-
-    srv_abort = rospy.Service(node_name + '/comm/abort', Empty, callback_abort)
-    
-    last_req = rospy.Time.now()
-
-    while(not rospy.is_shutdown()):
-
-        # Setpoint publishing MUST be faster than 2Hz
-        rate = rospy.Rate(20)
-
-        if (MODE == "NONE") and (not rospy.is_shutdown()):
-            print("MODE is NONE.")
-            while (MODE == "NONE") and (not rospy.is_shutdown()):
-                rate.sleep()
-            
-        elif ((MODE == "LAUNCH") or (MODE == "TEST")) and not rospy.is_shutdown():
-            print("MODE is LAUNCH or TEST.")
-            pose = PoseStamped()
-            empty_pose = PoseStamped()
-
-            while LOCAL_POSE == empty_pose:
-                print("ERROR: current_local_pose not initialized.")
-                rate.sleep()
-
-            pose.pose.position.x = 0
-            pose.pose.position.y = 0
-            pose.pose.position.z = 1.1
-
-            pose.pose.orientation.x = LOCAL_POSE.orientation.x
-            pose.pose.orientation.y = LOCAL_POSE.orientation.y
-            pose.pose.orientation.z = LOCAL_POSE.orientation.z
-            pose.pose.orientation.w = LOCAL_POSE.orientation.w
-
-            print(pose)
-            
-            # Continue publishing this setpoint 
-            while ((MODE == "LAUNCH") or (MODE == "TEST")) and not rospy.is_shutdown():
-
-                # Send continuous stream of setpoints
-                local_pos_pub.publish(pose)
-
-                rate.sleep()
-
-        elif (MODE == "LAND") and (not rospy.is_shutdown()):
-            print("MODE is LAND.")
-            pose = PoseStamped()
-            pose.pose.position.x = 0
-            pose.pose.position.y = 0
-            pose.pose.position.z = 1.1
-
-            pose.pose.orientation.x = LOCAL_POSE.orientation.x
-            pose.pose.orientation.y = LOCAL_POSE.orientation.y
-            pose.pose.orientation.z = LOCAL_POSE.orientation.z
-            pose.pose.orientation.w = LOCAL_POSE.orientation.w
-            
-            # Continue publishing this setpoint 
-            while (MODE == "LAND") and (not rospy.is_shutdown()):
-            
-                pose.pose.position.z = max(pose.pose.position.z / 1.5, 0.2)
-
-                # Send continuous stream of setpoints
-                local_pos_pub.publish(pose)
-
-                rate.sleep()
-
-        elif (MODE == "ABORT") and (not rospy.is_shutdown()):
-            print("MODE is ABORT.")
-            # For redundancy, send a setpoint to 0
-            pose = PoseStamped()
-            pose.pose.position.x = 0
-            pose.pose.position.y = 0
-            pose.pose.position.z = 0
-
-            pose.pose.orientation.x = LOCAL_POSE.orientation.x
-            pose.pose.orientation.y = LOCAL_POSE.orientation.y
-            pose.pose.orientation.z = LOCAL_POSE.orientation.z
-            pose.pose.orientation.w = LOCAL_POSE.orientation.w
-                     
-            # Send a disarm command
-            arm_cmd = CommandBoolRequest()
-            arm_cmd.value = False
-
-            while(not rospy.is_shutdown() and MODE == "ABORT"):
-                
-                local_pos_pub.publish(pose)
-                
-                if(CURR_STATE.armed and (rospy.Time.now() - last_req) > rospy.Duration(5.0)):
-                    if(arming_client.call(arm_cmd).success == True):
-                        rospy.loginfo("Vehicle disarmed")
-            
-                last_req = rospy.Time.now()
-
-        else:
-            rospy.loginfo("Error: Unrecognised MODE.")
+    main()
