@@ -3,10 +3,10 @@
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Pose, PoseStamped
 from mavros_msgs.msg import State
 from mavros_msgs.srv import CommandBool, SetMode
-from std_srvs.srv import Empty
+from std_srvs.srv import Trigger
 
 
 class CommNode(Node):
@@ -15,7 +15,7 @@ class CommNode(Node):
         
         # State variables
         self.mode = "NONE"
-        self.local_pose = PoseStamped()
+        self.local_pose = Pose()
         self.curr_state = State()
         self.current_setpoint = PoseStamped()
         self.last_req = self.get_clock().now()
@@ -51,25 +51,25 @@ class CommNode(Node):
         
         # Services
         self.srv_launch = self.create_service(
-            Empty,
+            Trigger,
             'rob498_drone_12/comm/launch',
             self.callback_launch
         )
         
         self.srv_test = self.create_service(
-            Empty,
+            Trigger,
             'rob498_drone_12/comm/test',
             self.callback_test
         )
         
         self.srv_land = self.create_service(
-            Empty,
+            Trigger,
             'rob498_drone_12/comm/land',
             self.callback_land
         )
         
         self.srv_abort = self.create_service(
-            Empty,
+            Trigger,
             'rob498_drone_12/comm/abort',
             self.callback_abort
         )
@@ -90,22 +90,31 @@ class CommNode(Node):
     
     def callback_launch(self, request, response):
         self.mode = "LAUNCH"
+        self.landing_z = 1.5
         self.get_logger().info('Launch Requested. Your drone should take off.')
+        response.success = True
+        response.message = ''
         return response
     
     def callback_test(self, request, response):
         self.mode = "TEST"
         self.get_logger().info('Test Requested. Your drone should perform the required tasks. Recording starts now.')
+        response.success = True
+        response.message = ''
         return response
     
     def callback_land(self, request, response):
         self.mode = "LAND"
         self.get_logger().info('Land Requested. Your drone should land.')
+        response.success = True
+        response.message = ''
         return response
     
     def callback_abort(self, request, response):
         self.mode = "ABORT"
         self.get_logger().info('Abort Requested. Your drone should land immediately due to safety considerations')
+        response.success = True
+        response.message = ''
         return response
     
     def timer_callback(self):
@@ -128,7 +137,7 @@ class CommNode(Node):
             pose.header.frame_id = "map"
             pose.pose.position.x = 0.0
             pose.pose.position.y = 0.0
-            pose.pose.position.z = 1.1
+            pose.pose.position.z = 1.5
             
             pose.pose.orientation.x = self.local_pose.orientation.x
             pose.pose.orientation.y = self.local_pose.orientation.y
@@ -145,11 +154,11 @@ class CommNode(Node):
             pose.pose.position.x = 0.0
             pose.pose.position.y = 0.0
             
-            # Decrease altitude
+            # Decrease altitude linearly at 0.025 m/step (0.5 m/s at 20 Hz)
             if not hasattr(self, 'landing_z'):
-                self.landing_z = 1.1
+                self.landing_z = 1.5
             
-            self.landing_z = max(self.landing_z / 1.5, 0.2)
+            self.landing_z = max(self.landing_z - 0.025, 0.0)
             pose.pose.position.z = self.landing_z
             
             pose.pose.orientation.x = self.local_pose.orientation.x
@@ -178,7 +187,7 @@ class CommNode(Node):
             # Send disarm command every 5 seconds
             current_time = self.get_clock().now()
             if self.curr_state.armed and (current_time - self.last_req).nanoseconds > 5e9:
-                if self.arming_client.wait_for_service(timeout_sec=1.0):
+                if self.arming_client.service_is_ready():
                     request = CommandBool.Request()
                     request.value = False
                     future = self.arming_client.call_async(request)
