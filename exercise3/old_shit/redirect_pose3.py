@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import TransformStamped, PoseStamped, PoseWithCovariance
@@ -8,7 +10,8 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 class TransformToPoseRedirectNode(Node):
     def __init__(self):
         super().__init__('transform_to_pose_redirector')
-        self.sys = 'rs'
+        self.sys = 'vicon'
+        print(self.sys)
         if self.sys == 'vicon':
             # Subscriber to "/vicon/ROB498_Drone/ROB498_Drone" (PoseStamped)
             self.subscription = self.create_subscription(
@@ -19,7 +22,7 @@ class TransformToPoseRedirectNode(Node):
             )
         else:
             qos_profile = QoSProfile(
-                reliability=QoSReliabilityPolicy.BEST_EFFORT,  # Force Reliable mode
+                reliability=QoSReliabilityPolicy.BEST_EFFORT,  # Force best effort mode
                 history=QoSHistoryPolicy.KEEP_LAST,
                 depth=10
             )
@@ -53,12 +56,15 @@ class TransformToPoseRedirectNode(Node):
         # change from vicon timestamp to system timestamp later in case jetson is lagging
         pose_msg.header.stamp = self.get_clock().now().to_msg()
         if self.sys == 'vicon':
-            pose_msg.pose.position.x = msg.pose.position.x
-            pose_msg.pose.position.y = msg.pose.position.y
+            pose_msg.pose.position.x = -1 * msg.pose.position.x
+            pose_msg.pose.position.y = -1 * msg.pose.position.y
             pose_msg.pose.position.z = msg.pose.position.z
             pose_msg.pose.orientation = msg.pose.orientation
         else:
-            pose_msg.pose = msg.pose.pose
+            pose_msg.pose.position.x = -1 * msg.pose.pose.position.x
+            pose_msg.pose.position.y = -1 * msg.pose.pose.position.y
+            pose_msg.pose.position.z = msg.pose.pose.position.z
+            pose_msg.pose.orientation = msg.pose.pose.orientation
 
         #self.get_logger().info("Received transform, redirecting as PoseStamped")
         self.publisher.publish(pose_msg)
