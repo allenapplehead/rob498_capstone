@@ -28,6 +28,15 @@ find_package(mavros_extras REQUIRED)
    DESTINATION lib/${PROJECT_NAME}/
  )
 
+ install(
+   PROGRAMS main_project/comm_node.py
+   PROGRAMS main_project/drone_controller.py
+   PROGRAMS main_project/redirect_pose.py
+   PROGRAMS main_project/mavros.launch.py
+   PROGRAMS main_project/pointcloud_to_voxelmap.py
+   DESTINATION lib/${PROJECT_NAME}/
+ )
+
 install(
   DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}
