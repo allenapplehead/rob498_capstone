@@ -16,3 +16,6 @@ Makefile
 
 # Test output images
 *_output.png
+
+# env
+.env
