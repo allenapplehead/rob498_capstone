@@ -34,6 +34,7 @@ find_package(mavros_extras REQUIRED)
    PROGRAMS main_project/redirect_pose.py
    PROGRAMS main_project/mavros.launch.py
    PROGRAMS main_project/pointcloud_to_voxelmap.py
+   PROGRAMS main_project/motion_planner/motion_planner.py
    DESTINATION lib/${PROJECT_NAME}/
  )
 
