@@ -4,11 +4,10 @@ visualize_voxelmap_ros.py
 =========================
 Subscribes to `/voxel_centres` (geometry_msgs/PoseArray) continuously.
 Accumulates all voxels generated from an entire rosbag over time.
-When the user stops the script (Ctrl+C) it plots the massive combined 3D map
-using matplotlib and saves it to a PNG.
+When the user stops the script (Ctrl+C) it plots the massive combined 3D map.
+Also generates an interactive standalone HTML file if 'plotly' is installed.
 """
 import matplotlib
-matplotlib.use('Agg')  # use non-interactive backend for saving files
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D  # Required for matplotlib to register '3d' in older versions
 
@@ -61,11 +60,48 @@ class VoxelMapVisualizer(Node):
         vy = [v[1] for v in self.all_voxels]
         vz = [v[2] for v in self.all_voxels]
 
+        # ---------------------------------------------------------
+        # 1. Plotly rendering (saves a STANDALONE INTERACTIVE HTML)
+        # ---------------------------------------------------------
+        out_html = self.output_file.replace('.png', '.html')
+        out_path_html = pathlib.Path(__file__).parent / out_html
+        
+        try:
+            import plotly.graph_objects as go
+            self.get_logger().info('Plotly detected! Generating standalone interactive HTML...')
+            
+            pfig = go.Figure(data=[go.Scatter3d(
+                x=vx, y=vy, z=vz,
+                mode='markers',
+                marker=dict(size=4, color='blue', symbol='square', opacity=0.4),
+                name='Occupied Voxels'
+            )])
+            
+            pfig.update_layout(
+                title=f"Combined Voxel Map ({len(self.all_voxels)} voxels)",
+                scene=dict(
+                    xaxis_title='X (m)',
+                    yaxis_title='Y (m)',
+                    zaxis_title='Z (m)',
+                    aspectmode='data'
+                ),
+                margin=dict(l=0, r=0, b=0, t=50)
+            )
+            
+            pfig.write_html(str(out_path_html))
+            self.get_logger().info(f'[OK] Saved totally interactive 3D map to {out_path_html.name}')
+            self.get_logger().info('(You can copy this HTML file to any computer and double click it!)')
+            
+        except ImportError:
+            self.get_logger().warn('Plotly not installed. Skipping interactive HTML export.')
+            self.get_logger().warn('(Tip: run "pip install plotly" if you want interactive standalone files you can open anywhere!)')
+
+        # ---------------------------------------------------------
+        # 2. Matplotlib render (Static PNG + Pop-up interaction)
+        # ---------------------------------------------------------
         fig = plt.figure(figsize=(10, 8))
         ax = fig.add_subplot(111, projection='3d')
 
-        # Voxel centres are typically uniform grids. 
-        # A scatter plot with squares represents them well.
         ax.scatter(vx, vy, vz, c='blue', marker='s', s=40, alpha=0.4, label='Occupied Voxels')
 
         ax.set_title("Combined Voxel Map (Entire Rosbag)")
@@ -74,7 +110,6 @@ class VoxelMapVisualizer(Node):
         ax.set_zlabel("Z (m)")
         ax.legend()
 
-        # Try to make axes equal visually by finding the bounds
         if vx and vy and vz:
             max_range = max(max(vx)-min(vx), max(vy)-min(vy), max(vz)-min(vz)) / 2.0
             mid_x = (max(vx) + min(vx)) * 0.5
@@ -87,8 +122,10 @@ class VoxelMapVisualizer(Node):
 
         out_path = pathlib.Path(__file__).parent / self.output_file
         plt.savefig(str(out_path), dpi=300)
-        self.get_logger().info(f'[OK] Saved massive 3D visualization to {out_path.name}')
-        plt.close(fig)
+        self.get_logger().info(f'[OK] Saved static PNG to {out_path.name}')
+        
+        self.get_logger().info('Opening interactive 3D pyplot window! You can pan and rotate...')
+        plt.show()
 
 
 def main(args=None):
