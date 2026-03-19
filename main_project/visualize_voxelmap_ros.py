@@ -28,10 +28,10 @@ class VoxelMapVisualizer(Node):
 
         self.get_logger().info('Waiting for /voxel_centres messages... (Press Ctrl+C when the rosbag finishes to generate the plot!)')
         
-        # We will accumulate all unique voxel coordinates here
-        self.all_voxels = set()
+        # We will accumulate all unique voxel coordinates here, mapped to their latest probability
+        self.voxels_dict = {}
 
-        # Subscribe to the output of pointcloud_to_voxelmap
+        # Subscribe to the output of improved_voxelmap
         self.subscription = self.create_subscription(
             PoseArray,
             '/voxel_centres',
@@ -40,9 +40,13 @@ class VoxelMapVisualizer(Node):
         )
 
     def listener_callback(self, msg: PoseArray):
-        # Add new voxels to the global set to fuse them across time
+        # Add new voxels to the global dict to fuse them across time
         for p in msg.poses:
-            self.all_voxels.add((p.position.x, p.position.y, p.position.z))
+            coords = (p.position.x, p.position.y, p.position.z)
+            # Save the probability which is packed into orientation.w
+            self.voxels_dict[coords] = p.orientation.w
+            
+        self.all_voxels = [(x, y, z, w) for (x, y, z), w in self.voxels_dict.items()]
 
         # Log occasionally so we know it's working but don't spam the console
         self.get_logger().info(
@@ -51,7 +55,7 @@ class VoxelMapVisualizer(Node):
         )
 
     def save_plot(self):
-        if not self.all_voxels:
+        if not hasattr(self, 'all_voxels') or not self.all_voxels:
             self.get_logger().warn('\nNo voxels were received. Skipping plot generation.')
             return
 
@@ -60,6 +64,7 @@ class VoxelMapVisualizer(Node):
         vx = [v[0] for v in self.all_voxels]
         vy = [v[1] for v in self.all_voxels]
         vz = [v[2] for v in self.all_voxels]
+        vc = [v[3] for v in self.all_voxels]
 
         # ---------------------------------------------------------
         # 1. Plotly rendering (saves a STANDALONE INTERACTIVE HTML)
@@ -71,15 +76,54 @@ class VoxelMapVisualizer(Node):
             import plotly.graph_objects as go
             self.get_logger().info('Plotly detected! Generating standalone interactive HTML...')
             
-            pfig = go.Figure(data=[go.Scatter3d(
-                x=vx, y=vy, z=vz,
-                mode='markers',
-                marker=dict(size=4, color='blue', symbol='square', opacity=0.4),
-                name='Occupied Voxels'
-            )])
+            traces = []
+            thresholds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+            
+            for t in thresholds:
+                fx = [v[0] for v in self.all_voxels if v[3] >= t]
+                fy = [v[1] for v in self.all_voxels if v[3] >= t]
+                fz = [v[2] for v in self.all_voxels if v[3] >= t]
+                fc = [v[3] for v in self.all_voxels if v[3] >= t]
+                
+                t_trace = go.Scatter3d(
+                    x=fx, y=fy, z=fz,
+                    mode='markers',
+                    marker=dict(
+                        size=4, 
+                        color=fc, 
+                        colorscale='Jet',
+                        cmin=0.0, cmax=1.0,
+                        symbol='square', 
+                        opacity=0.6,
+                        colorbar=dict(title='Probability')
+                    ),
+                    name=f'P >= {t:.1f}',
+                    visible=(t == 0.0)
+                )
+                traces.append(t_trace)
+            
+            pfig = go.Figure(data=traces)
+            
+            steps = []
+            for i, t in enumerate(thresholds):
+                step = dict(
+                    method="update",
+                    args=[{"visible": [False] * len(thresholds)}],
+                    label=f"{t:.1f}"
+                )
+                step["args"][0]["visible"][i] = True
+                steps.append(step)
+
+            sliders = [dict(
+                active=0,
+                currentvalue={"prefix": "Min Probability: "},
+                pad={"t": 50},
+                steps=steps
+            )]
             
             pfig.update_layout(
-                title=f"Combined Voxel Map ({len(self.all_voxels)} voxels)",
+                title=f"Combined Probabilistic Voxel Map",
+                sliders=sliders,
                 scene=dict(
                     xaxis_title='X (m)',
                     yaxis_title='Y (m)',
@@ -90,7 +134,7 @@ class VoxelMapVisualizer(Node):
             )
             
             pfig.write_html(str(out_path_html))
-            self.get_logger().info(f'[OK] Saved totally interactive 3D map to {out_path_html.name}')
+            self.get_logger().info(f'[OK] Saved interactive probability map to {out_path_html.name}')
             self.get_logger().info('(You can copy this HTML file to any computer and double click it!)')
             
         except ImportError:
@@ -103,13 +147,13 @@ class VoxelMapVisualizer(Node):
         fig = plt.figure(figsize=(10, 8))
         ax = fig.add_subplot(111, projection='3d')
 
-        ax.scatter(vx, vy, vz, c='blue', marker='s', s=40, alpha=0.4, label='Occupied Voxels')
+        sc = ax.scatter(vx, vy, vz, c=vc, cmap='jet', vmin=0.0, vmax=1.0, marker='s', s=40, alpha=0.6)
+        plt.colorbar(sc, ax=ax, label='Occupancy Probability')
 
         ax.set_title("Combined Voxel Map (Entire Rosbag)")
         ax.set_xlabel("X (m)")
         ax.set_ylabel("Y (m)")
         ax.set_zlabel("Z (m)")
-        ax.legend()
 
         if vx and vy and vz:
             max_range = max(max(vx)-min(vx), max(vy)-min(vy), max(vz)-min(vz)) / 2.0
