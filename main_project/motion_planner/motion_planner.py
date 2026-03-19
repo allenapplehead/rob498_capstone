@@ -97,9 +97,9 @@ class PRMPlanner:
 
     def __init__(
         self,
-        safety_margin: float = 0.3,
-        num_samples: int = 500,
-        k_neighbors: int = 10,
+        safety_margin: float = 0.2,
+        num_samples: int = 2000,
+        k_neighbors: int = 20,
         collision_step: float = 0.05,
     ):
         self.safety_margin = safety_margin
