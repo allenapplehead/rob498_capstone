@@ -2,13 +2,15 @@
 """
 visualize_voxelmap_ros.py
 =========================
-Subscribes to `/voxel_centres` (geometry_msgs/PoseArray),
-plots the 3D map using matplotlib, saves exactly ONE frame to a PNG,
-and then gracefully exits.
+Subscribes to `/voxel_centres` (geometry_msgs/PoseArray) continuously.
+Accumulates all voxels generated from an entire rosbag over time.
+When the user stops the script (Ctrl+C) it plots the massive combined 3D map
+using matplotlib and saves it to a PNG.
 """
 import matplotlib
 matplotlib.use('Agg')  # use non-interactive backend for saving files
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # Required for matplotlib to register '3d' in older versions
 
 import pathlib
 import sys
@@ -24,8 +26,11 @@ class VoxelMapVisualizer(Node):
         self.declare_parameter('output_file', 'rosbag_voxelmap.png')
         self.output_file = self.get_parameter('output_file').value
 
-        self.get_logger().info('Waiting for /voxel_centres messages...')
+        self.get_logger().info('Waiting for /voxel_centres messages... (Press Ctrl+C when the rosbag finishes to generate the plot!)')
         
+        # We will accumulate all unique voxel coordinates here
+        self.all_voxels = set()
+
         # Subscribe to the output of pointcloud_to_voxelmap
         self.subscription = self.create_subscription(
             PoseArray,
@@ -35,22 +40,35 @@ class VoxelMapVisualizer(Node):
         )
 
     def listener_callback(self, msg: PoseArray):
-        # We only want to plot the first message and then exit 
-        # (otherwise it creates an image for every single rosbag frame!)
-        self.get_logger().info(f'Received {len(msg.poses)} voxels! Generating plot...')
+        # Add new voxels to the global set to fuse them across time
+        for p in msg.poses:
+            self.all_voxels.add((p.position.x, p.position.y, p.position.z))
 
-        vx = [p.position.x for p in msg.poses]
-        vy = [p.position.y for p in msg.poses]
-        vz = [p.position.z for p in msg.poses]
+        # Log occasionally so we know it's working but don't spam the console
+        self.get_logger().info(
+            f'Reading rosbag... Accumulated {len(self.all_voxels)} unique voxels so far.',
+            throttle_duration_sec=1.5
+        )
+
+    def save_plot(self):
+        if not self.all_voxels:
+            self.get_logger().warn('\nNo voxels were received. Skipping plot generation.')
+            return
+
+        self.get_logger().info(f'\nGenerating final 3D plot with {len(self.all_voxels)} points. This might take a moment...')
+
+        vx = [v[0] for v in self.all_voxels]
+        vy = [v[1] for v in self.all_voxels]
+        vz = [v[2] for v in self.all_voxels]
 
         fig = plt.figure(figsize=(10, 8))
         ax = fig.add_subplot(111, projection='3d')
 
         # Voxel centres are typically uniform grids. 
         # A scatter plot with squares represents them well.
-        ax.scatter(vx, vy, vz, c='blue', marker='s', s=40, alpha=0.6, label='Occupied Voxels')
+        ax.scatter(vx, vy, vz, c='blue', marker='s', s=40, alpha=0.4, label='Occupied Voxels')
 
-        ax.set_title("Voxel Map Visualization (from ROS 2 Data)")
+        ax.set_title("Combined Voxel Map (Entire Rosbag)")
         ax.set_xlabel("X (m)")
         ax.set_ylabel("Y (m)")
         ax.set_zlabel("Z (m)")
@@ -69,25 +87,22 @@ class VoxelMapVisualizer(Node):
 
         out_path = pathlib.Path(__file__).parent / self.output_file
         plt.savefig(str(out_path), dpi=300)
-        self.get_logger().info(f'[OK] Saved 3D visualization to {out_path.name}')
+        self.get_logger().info(f'[OK] Saved massive 3D visualization to {out_path.name}')
         plt.close(fig)
 
-        self.get_logger().info('Plotting complete. Shutting down.')
-        
-        # We captured one frame and saved it to an image, no need to keep running!
-        # Shut down ROS 2 gracefully
-        raise SystemExit
 
 def main(args=None):
     rclpy.init(args=args)
     node = VoxelMapVisualizer()
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        node.get_logger().info('\nCtrl+C detected! Stopping data collection.')
     except SystemExit:
         pass
-    except KeyboardInterrupt:
-        pass
     finally:
+        # Generate the single combined plot RIGHT BEFORE shutting down
+        node.save_plot()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -57,6 +57,7 @@ print('All smoke tests PASSED.')
 import random
 try:
     import matplotlib.pyplot as plt
+    from mpl_toolkits.mplot3d import Axes3D  # Required for matplotlib to register '3d' in older versions
     
     print('Generating a sample sphere of points for visualization...')
     # Generate points within a sphere of radius 1.0m
