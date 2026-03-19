@@ -19,7 +19,6 @@ find_package(mavros_extras REQUIRED)
    PROGRAMS exercise2/redirect_pose.py
    PROGRAMS exercise2/comm_node.py
    PROGRAMS exercise2/drone_controller.py
-   PROGRAMS exercise3/redirect_pose3.py
    PROGRAMS recovery/detect_target.py
    PROGRAMS recovery/recovery.py
    PROGRAMS recovery/visual_servo.py
@@ -35,6 +34,7 @@ find_package(mavros_extras REQUIRED)
    PROGRAMS main_project/mavros.launch.py
    PROGRAMS main_project/pointcloud_to_voxelmap.py
    PROGRAMS main_project/motion_planner/motion_planner.py
+   PROGRAMS main_project/motion_planner/visualize_plan.py
    DESTINATION lib/${PROJECT_NAME}/
  )
 
