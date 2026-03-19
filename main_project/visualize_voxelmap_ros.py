@@ -8,8 +8,9 @@ When the user stops the script (Ctrl+C) it plots the massive combined 3D map.
 Also generates an interactive standalone HTML file if 'plotly' is installed.
 """
 import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d import Axes3D  # Required for matplotlib to register '3d' in older versions
+from mpl_toolkits.mplot3d import Axes3D
 
 import pathlib
 import sys
