@@ -3,22 +3,21 @@
 voxelmap_improved.py – Main Project
 =====================================
 ROS2 node that converts an incoming PointCloud2 into a 3-D voxel occupancy map
-with sliding-window temporal accumulation, mapped to the global coordinate frame
-using Odometry updates from the drone.
+with continuous probabilistic alpha/beta sampling.
 
 Subscriptions
 -------------
   <input_topic>  (sensor_msgs/PointCloud2)
       Raw point cloud. Default: /points
   /camera/pose/sample (nav_msgs/Odometry)
-      Drone pose. Triggers voxel map update.
+      Drone pose. Triggers voxel map update via raycasting.
 
 Publications
 ------------
   /voxel_map      (nav_msgs/OccupancyGrid)
       2-D top-down (XY) projection of the occupied voxels for RViz.
   /voxel_centres  (geometry_msgs/PoseArray)
-      3-D centre position of every occupied voxel.
+      3-D centre position of every occupied voxel. The .orientation.w encodes probability.
 """
 
 import collections
@@ -43,11 +42,9 @@ def q_rotate(q, v):
     """Rotate 3D vector v by quaternion q (x, y, z, w)."""
     qx, qy, qz, qw = q
     vx, vy, vz = v
-    # t = 2 * cross(q.xyz, v)
     tx = 2 * (qy * vz - qz * vy)
     ty = 2 * (qz * vx - qx * vz)
     tz = 2 * (qx * vy - qy * vx)
-    # v' = v + qw * t + cross(q.xyz, t)
     cx = qy * tz - qz * ty
     cy = qz * tx - qx * tz
     cz = qx * ty - qy * tx
@@ -64,6 +61,63 @@ def transform_point(p, trans, rot):
     return (pr[0] + trans[0], pr[1] + trans[1], pr[2] + trans[2])
 
 
+def bresenham_3d(x1, y1, z1, x2, y2, z2):
+    """Yields all integer coordinates on the 3D line from (x1,y1,z1) to (x2,y2,z2) inclusive."""
+    dx = abs(x2 - x1)
+    dy = abs(y2 - y1)
+    dz = abs(z2 - z1)
+    
+    xs = 1 if x2 > x1 else -1
+    ys = 1 if y2 > y1 else -1
+    zs = 1 if z2 > z1 else -1
+    
+    if dx >= dy and dx >= dz:
+        p1 = 2 * dy - dx
+        p2 = 2 * dz - dx
+        while x1 != x2:
+            yield x1, y1, z1
+            x1 += xs
+            if p1 >= 0:
+                y1 += ys
+                p1 -= 2 * dx
+            if p2 >= 0:
+                z1 += zs
+                p2 -= 2 * dx
+            p1 += 2 * dy
+            p2 += 2 * dz
+        yield x1, y1, z1
+    elif dy >= dx and dy >= dz:
+        p1 = 2 * dx - dy
+        p2 = 2 * dz - dy
+        while y1 != y2:
+            yield x1, y1, z1
+            y1 += ys
+            if p1 >= 0:
+                x1 += xs
+                p1 -= 2 * dy
+            if p2 >= 0:
+                z1 += zs
+                p2 -= 2 * dy
+            p1 += 2 * dx
+            p2 += 2 * dz
+        yield x1, y1, z1
+    else:
+        p1 = 2 * dy - dz
+        p2 = 2 * dx - dz
+        while z1 != z2:
+            yield x1, y1, z1
+            z1 += zs
+            if p1 >= 0:
+                y1 += ys
+                p1 -= 2 * dz
+            if p2 >= 0:
+                x1 += xs
+                p2 -= 2 * dz
+            p1 += 2 * dy
+            p2 += 2 * dx
+        yield x1, y1, z1
+
+
 # ---------------------------------------------------------------------------
 # PointCloud2 parsing
 # ---------------------------------------------------------------------------
@@ -76,8 +130,7 @@ def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
 
 
 def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float):
-    """Yield filtered (x, y, z) tuples from a PointCloud2 message. 
-    Applies camera-relative range filtering."""
+    """Yield filtered (x, y, z) tuples from a PointCloud2 message."""
     data  = bytes(cloud_msg.data)
     step  = cloud_msg.point_step
     n_pts = cloud_msg.width * cloud_msg.height
@@ -117,10 +170,7 @@ def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float):
 
 
 def _build_frame_voxels(points, voxel_size: float, min_points: int) -> set:
-    """
-    Bin points into voxels and return only those with >= min_points raw points.
-    This is the per-update noise filter.
-    """
+    """Bin points into voxels and return only those with >= min_points raw points."""
     counts = {}
     for x, y, z in points:
         key = (
@@ -138,11 +188,11 @@ def _build_frame_voxels(points, voxel_size: float, min_points: int) -> set:
 
 class VoxelmapImproved(Node):
     """
-    Sliding-window temporal voxel map node mapped to the global frame.
+    Continuous temporal voxel map node mapped to the global frame.
 
     Accumulates PointCloud messages. On receiving an Odometry pose update:
-    Transforms all pending points to the global frame, updates the sliding window,
-    counts voxel votes, and publishes.
+    Transforms pending points to the global frame, performs raycasting to count
+    free vs occupied observations (beta/alpha), and publishes the probabilities.
     """
 
     def __init__(self):
@@ -158,7 +208,6 @@ class VoxelmapImproved(Node):
         self.declare_parameter('min_z',            0.1)
         self.declare_parameter('max_z',            2.5)
         self.declare_parameter('min_voxel_points', 2)
-        self.declare_parameter('window_size',      5)
         self.declare_parameter('min_votes',        2)
 
         self.voxel_size       = self.get_parameter('voxel_size').value
@@ -168,7 +217,6 @@ class VoxelmapImproved(Node):
         self.min_z            = self.get_parameter('min_z').value
         self.max_z            = self.get_parameter('max_z').value
         self.min_voxel_points = self.get_parameter('min_voxel_points').value
-        self.window_size      = max(1, self.get_parameter('window_size').value)
         self.min_votes        = self.get_parameter('min_votes').value
 
         if self.voxel_size <= 0.0:
@@ -179,8 +227,11 @@ class VoxelmapImproved(Node):
         self._pending_points = []
         self._lock = threading.Lock()
 
-        # Sliding window: deque of sets, one per global update
-        self._window: collections.deque = collections.deque(maxlen=self.window_size)
+        # Alpha/Beta mapping dictionaries
+        # alpha = occupied hits
+        # beta = free space pass-throughs
+        self._alpha = collections.defaultdict(int)
+        self._beta = collections.defaultdict(int)
 
         # ------------------------------------------------------------------
         # QoS
@@ -203,10 +254,9 @@ class VoxelmapImproved(Node):
         self.get_logger().info(
             'VoxelmapImproved ready '
             '(topic=%s, voxel=%.2fm, range=%.1f-%.1fm, z=%.1f-%.1fm, '
-            'min_pts=%d, window=%d, min_votes=%d)'
+            'min_pts=%d, min_observations=%d)'
             % (input_topic, self.voxel_size, self.min_range, self.max_range,
-               self.min_z, self.max_z, self.min_voxel_points,
-               self.window_size, self.min_votes)
+               self.min_z, self.max_z, self.min_voxel_points, self.min_votes)
         )
 
     # -----------------------------------------------------------------------
@@ -246,41 +296,54 @@ class VoxelmapImproved(Node):
             if self.min_z <= gp[2] <= self.max_z:
                 global_points.append(gp)
 
-        # 4. Build per-update voxel set
+        # 4. Build per-update end voxel set
         update_voxels = _build_frame_voxels(global_points, self.voxel_size, self.min_voxel_points)
 
-        # 5. Push into sliding window
-        self._window.append(update_voxels)
+        # 5. Raycasting for Alpha/Beta
+        vs = self.voxel_size
+        cx = int(math.floor(trans[0] / vs))
+        cy = int(math.floor(trans[1] / vs))
+        cz = int(math.floor(trans[2] / vs))
 
-        # 6. Count votes across all frames in the window
-        vote_counts: dict = {}
-        for frame_set in self._window:
-            for voxel in frame_set:
-                vote_counts[voxel] = vote_counts.get(voxel, 0) + 1
+        for v in update_voxels:
+            # Hit means it's occupied -> increment Alpha
+            self._alpha[v] += 1
+            
+            # Pass-through means free space -> increment Beta
+            for rx, ry, rz in bresenham_3d(cx, cy, cz, v[0], v[1], v[2]):
+                ray_v = (rx, ry, rz)
+                if ray_v != v and ray_v != (cx, cy, cz):
+                    self._beta[ray_v] += 1
 
-        # 7. Keep only voxels that meet the vote threshold
-        stable_voxels = {v for v, count in vote_counts.items()
-                         if count >= self.min_votes}
+        # 6. Evaluate probabilities and filter
+        stable_voxels = set()
+        probs = {}
+        for v in list(self._alpha.keys()):
+            a = self._alpha[v]
+            b = self._beta[v]
+            if a + b >= self.min_votes:
+                p = a / float(a + b)
+                if p > 0.0:  # Publish all voxels with >0% probability
+                    stable_voxels.add(v)
+                    probs[v] = p
 
         self.get_logger().info(
-            'Update: %d raw pts -> %d global pts -> %d frame voxels -> %d stable voxels '
-            '(window=%d/%d frames)'
-            % (len(points_to_process), len(global_points), len(update_voxels), 
-               len(stable_voxels), len(self._window), self.window_size),
+            'Update: Raycasted %d occupied endpoints. Tracking %d global voxels (with %d stable).'
+            % (len(update_voxels), len(self._alpha), len(stable_voxels)),
             throttle_duration_sec=1.0,
         )
 
         stamp    = msg.header.stamp
         frame_id = msg.header.frame_id or 'map'
 
-        self._publish_centres(stable_voxels, stamp, frame_id)
-        self._publish_grid(stable_voxels, stamp, frame_id)
+        self._publish_centres(stable_voxels, probs, stamp, frame_id)
+        self._publish_grid(stable_voxels, probs, stamp, frame_id)
 
     # -----------------------------------------------------------------------
     # Publishers
     # -----------------------------------------------------------------------
 
-    def _publish_centres(self, voxel_set: set, stamp, frame_id: str):
+    def _publish_centres(self, voxel_set: set, probs: dict, stamp, frame_id: str):
         msg = PoseArray()
         msg.header.stamp    = stamp
         msg.header.frame_id = frame_id
@@ -288,17 +351,19 @@ class VoxelmapImproved(Node):
         vs   = self.voxel_size
         half = vs * 0.5
 
-        for ix, iy, iz in voxel_set:
+        for v in voxel_set:
+            ix, iy, iz = v
             p = Pose()
             p.position.x = ix * vs + half
             p.position.y = iy * vs + half
             p.position.z = iz * vs + half
-            p.orientation.w = 1.0
+            # Encode probability into quaternion w mapping component
+            p.orientation.w = float(probs[v])
             msg.poses.append(p)
 
         self.pub_centres.publish(msg)
 
-    def _publish_grid(self, voxel_set: set, stamp, frame_id: str):
+    def _publish_grid(self, voxel_set: set, probs: dict, stamp, frame_id: str):
         if not voxel_set:
             return
 
@@ -311,9 +376,13 @@ class VoxelmapImproved(Node):
         height = max_y - min_y + 1
 
         grid_data   = [0] * (width * height)
-        occupied_xy = {(ix, iy) for ix, iy, iz in voxel_set}
-        for ix, iy in occupied_xy:
-            grid_data[(iy - min_y) * width + (ix - min_x)] = 100
+        for v in voxel_set:
+            ix, iy, iz = v
+            p_val = int(probs[v] * 100)
+            idx = (iy - min_y) * width + (ix - min_x)
+            # Take max probability over vertical pillar
+            if grid_data[idx] < p_val:
+                grid_data[idx] = p_val
 
         vs = self.voxel_size
 
