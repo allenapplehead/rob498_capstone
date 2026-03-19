@@ -3,12 +3,15 @@
 voxelmap_improved.py – Main Project
 =====================================
 ROS2 node that converts an incoming PointCloud2 into a 3-D voxel occupancy map
-with sliding-window temporal accumulation.
+with sliding-window temporal accumulation, mapped to the global coordinate frame
+using Odometry updates from the drone.
 
 Subscriptions
 -------------
   <input_topic>  (sensor_msgs/PointCloud2)
       Raw point cloud. Default: /points
+  /camera/pose/sample (nav_msgs/Odometry)
+      Drone pose. Triggers voxel map update.
 
 Publications
 ------------
@@ -16,51 +19,53 @@ Publications
       2-D top-down (XY) projection of the occupied voxels for RViz.
   /voxel_centres  (geometry_msgs/PoseArray)
       3-D centre position of every occupied voxel.
-
-Parameters
-----------
-  voxel_size        float   Side length of each cubic voxel in metres. Default: 0.1
-  input_topic       string  PointCloud2 topic to subscribe to. Default: /points
-  min_range         float   Minimum point distance from sensor [m]. Default: 0.5
-  max_range         float   Maximum point distance from sensor [m]. Default: 3.0
-  min_z             float   Minimum z height to keep [m] (ground filter). Default: 0.1
-  max_z             float   Maximum z height to keep [m] (ceiling filter). Default: 2.5
-  min_voxel_points  int     Min raw points a voxel needs in a single frame to count
-                            as observed. Default: 2
-  window_size       int     Number of recent frames to accumulate. A voxel is kept
-                            in the map if it was observed in at least min_votes of
-                            them. Default: 5
-  min_votes         int     Minimum number of frames (out of window_size) in which
-                            a voxel must appear to be published. Default: 2
-
-How temporal accumulation works
---------------------------------
-  Each incoming frame produces a set of voxels that passed the per-frame filters
-  (range, height, min_voxel_points). This set is appended to a deque of the last
-  window_size frames. The published map is the union of voxels that appear in at
-  least min_votes of those frames.
-
-  Effect:
-    - A solid wall seen in 2+ of the last 5 frames → published (persistent obstacle)
-    - A single noisy pixel that appears once → suppressed (below min_votes)
-    - An obstacle that moves out of view → fades out after window_size frames
 """
 
 import collections
 import math
 import struct
+import threading
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
 from geometry_msgs.msg import Pose, PoseArray
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import PointCloud2
 
 
 # ---------------------------------------------------------------------------
-# PointCloud2 parsing (same as pointcloud_to_voxelmap.py)
+# Math & Transformation
+# ---------------------------------------------------------------------------
+
+def q_rotate(q, v):
+    """Rotate 3D vector v by quaternion q (x, y, z, w)."""
+    qx, qy, qz, qw = q
+    vx, vy, vz = v
+    # t = 2 * cross(q.xyz, v)
+    tx = 2 * (qy * vz - qz * vy)
+    ty = 2 * (qz * vx - qx * vz)
+    tz = 2 * (qx * vy - qy * vx)
+    # v' = v + qw * t + cross(q.xyz, t)
+    cx = qy * tz - qz * ty
+    cy = qz * tx - qx * tz
+    cz = qx * ty - qy * tx
+    return (
+        vx + qw * tx + cx,
+        vy + qw * ty + cy,
+        vz + qw * tz + cz
+    )
+
+
+def transform_point(p, trans, rot):
+    """Transform point p using translation trans and rotation rot."""
+    pr = q_rotate(rot, p)
+    return (pr[0] + trans[0], pr[1] + trans[1], pr[2] + trans[2])
+
+
+# ---------------------------------------------------------------------------
+# PointCloud2 parsing
 # ---------------------------------------------------------------------------
 
 def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
@@ -70,9 +75,9 @@ def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
     raise KeyError("PointCloud2 has no field '%s'" % field_name)
 
 
-def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float,
-              min_z: float, max_z: float):
-    """Yield filtered (x, y, z) tuples from a PointCloud2 message."""
+def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float):
+    """Yield filtered (x, y, z) tuples from a PointCloud2 message. 
+    Applies camera-relative range filtering."""
     data  = bytes(cloud_msg.data)
     step  = cloud_msg.point_step
     n_pts = cloud_msg.width * cloud_msg.height
@@ -104,8 +109,6 @@ def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float,
 
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
             continue
-        if z < min_z or z > max_z:
-            continue
         r2 = x * x + y * y + z * z
         if r2 < min_r2 or r2 > max_r2:
             continue
@@ -116,7 +119,7 @@ def _iter_xyz(cloud_msg: PointCloud2, min_range: float, max_range: float,
 def _build_frame_voxels(points, voxel_size: float, min_points: int) -> set:
     """
     Bin points into voxels and return only those with >= min_points raw points.
-    This is the per-frame noise filter.
+    This is the per-update noise filter.
     """
     counts = {}
     for x, y, z in points:
@@ -135,11 +138,11 @@ def _build_frame_voxels(points, voxel_size: float, min_points: int) -> set:
 
 class VoxelmapImproved(Node):
     """
-    Sliding-window temporal voxel map node.
+    Sliding-window temporal voxel map node mapped to the global frame.
 
-    Keeps the last `window_size` frames of per-frame voxel sets in a deque.
-    On each new frame, counts how many recent frames each voxel appeared in
-    and only publishes voxels with >= min_votes appearances.
+    Accumulates PointCloud messages. On receiving an Odometry pose update:
+    Transforms all pending points to the global frame, updates the sliding window,
+    counts voxel votes, and publishes.
     """
 
     def __init__(self):
@@ -172,7 +175,11 @@ class VoxelmapImproved(Node):
             self.get_logger().error('voxel_size must be positive; resetting to 0.1.')
             self.voxel_size = 0.1
 
-        # Sliding window: deque of sets, one per frame
+        # Buffer for incoming points since last pose update
+        self._pending_points = []
+        self._lock = threading.Lock()
+
+        # Sliding window: deque of sets, one per global update
         self._window: collections.deque = collections.deque(maxlen=self.window_size)
 
         # ------------------------------------------------------------------
@@ -181,13 +188,15 @@ class VoxelmapImproved(Node):
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
-            depth=1,
+            depth=10,
         )
 
         # ------------------------------------------------------------------
         # Subscriber / Publishers
         # ------------------------------------------------------------------
         self.create_subscription(PointCloud2, input_topic, self._cloud_cb, qos_sensor)
+        self.create_subscription(Odometry, '/camera/pose/sample', self._pose_cb, qos_sensor)
+        
         self.pub_centres = self.create_publisher(PoseArray,     '/voxel_centres', 10)
         self.pub_grid    = self.create_publisher(OccupancyGrid, '/voxel_map',     10)
 
@@ -201,40 +210,63 @@ class VoxelmapImproved(Node):
         )
 
     # -----------------------------------------------------------------------
-    # Callback
+    # Callbacks
     # -----------------------------------------------------------------------
 
     def _cloud_cb(self, msg: PointCloud2):
-        # 1. Parse and filter points from this frame
+        # 1. Parse and apply relative range filters
         points = list(_iter_xyz(
             msg,
             min_range=self.min_range,
             max_range=self.max_range,
-            min_z=self.min_z,
-            max_z=self.max_z,
         ))
+        
+        # 2. Add to pending points buffer
+        with self._lock:
+            self._pending_points.extend(points)
 
-        # 2. Build per-frame voxel set (with point-count threshold)
-        frame_voxels = _build_frame_voxels(points, self.voxel_size, self.min_voxel_points)
+    def _pose_cb(self, msg: Odometry):
+        # 1. Fetch pending points and clear the buffer
+        with self._lock:
+            if not self._pending_points:
+                return
+            points_to_process = self._pending_points
+            self._pending_points = []
+            
+        # 2. Extract translation and rotation from Pose
+        pos = msg.pose.pose.position
+        ori = msg.pose.pose.orientation
+        trans = (pos.x, pos.y, pos.z)
+        rot = (ori.x, ori.y, ori.z, ori.w)
+        
+        # 3. Transform points to global frame and apply global height filter
+        global_points = []
+        for p in points_to_process:
+            gp = transform_point(p, trans, rot)
+            if self.min_z <= gp[2] <= self.max_z:
+                global_points.append(gp)
 
-        # 3. Push into sliding window
-        self._window.append(frame_voxels)
+        # 4. Build per-update voxel set
+        update_voxels = _build_frame_voxels(global_points, self.voxel_size, self.min_voxel_points)
 
-        # 4. Count votes across all frames in the window
+        # 5. Push into sliding window
+        self._window.append(update_voxels)
+
+        # 6. Count votes across all frames in the window
         vote_counts: dict = {}
         for frame_set in self._window:
             for voxel in frame_set:
                 vote_counts[voxel] = vote_counts.get(voxel, 0) + 1
 
-        # 5. Keep only voxels that meet the vote threshold
+        # 7. Keep only voxels that meet the vote threshold
         stable_voxels = {v for v, count in vote_counts.items()
                          if count >= self.min_votes}
 
         self.get_logger().info(
-            'Frame: %d pts → %d frame voxels → %d stable voxels '
+            'Update: %d raw pts -> %d global pts -> %d frame voxels -> %d stable voxels '
             '(window=%d/%d frames)'
-            % (len(points), len(frame_voxels), len(stable_voxels),
-               len(self._window), self.window_size),
+            % (len(points_to_process), len(global_points), len(update_voxels), 
+               len(stable_voxels), len(self._window), self.window_size),
             throttle_duration_sec=1.0,
         )
 
