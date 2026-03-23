@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""
+llm_agent_node.py
+=================
+ROS2 node that provides a Tkinter chat GUI for natural-language drone control.
+
+The user types a command such as "fly to the apple". The LLM (via OpenRouter)
+interprets the command and calls one or more tools:
+
+  navigate_to(label)         – look up label in semantic map, publish goal
+  list_objects()             – return what the drone can currently see
+  add_detection_class(label) – tell YOLO detector to start looking for label
+
+The node relies on yolo_detector.py publishing /semantic_map and on
+fast_motion_planner.py (or motion_planner.py) accepting /motion_planner/goal.
+
+Subscriptions
+-------------
+  /semantic_map                  (std_msgs/String)       JSON object map
+  mavros/local_position/pose     (geometry_msgs/PoseStamped)  Drone position
+
+Publications
+------------
+  /motion_planner/goal           (geometry_msgs/PoseStamped)  Navigation goal
+  /yolo_detector/set_classes     (std_msgs/String)       JSON list of classes
+  /llm_agent/status              (std_msgs/String)       Status text
+
+Parameters
+----------
+  goal_z_offset  float  Add this to the detected object Z for the goal. Default: 0.0
+
+Usage
+-----
+  ros2 run jinglers llm_agent_node.py
+
+Requirements
+------------
+  pip install openai python-dotenv
+  OPENROUTER_API_KEY must be set in .env or environment.
+"""
+
+import json
+import queue
+import sys
+import threading
+import tkinter as tk
+from tkinter import scrolledtext
+from typing import Dict, List, Optional
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+from geometry_msgs.msg import PoseStamped, Quaternion
+from std_msgs.msg import String
+
+# Import from sibling module (same package directory)
+import os as _os
+_here = _os.path.dirname(_os.path.abspath(__file__))
+if _here not in sys.path:
+    sys.path.insert(0, _here)
+
+from agent_utils import LLMClient, DRONE_TOOLS  # noqa: E402
+
+
+# ===========================================================================
+# Tkinter GUI
+# ===========================================================================
+
+class ChatGUI:
+    """
+    Simple Tkinter chat window.
+
+    Runs in its own daemon thread.  GUI events (user submitting a message) are
+    pushed onto `event_queue` so the ROS2 spin thread can process them without
+    blocking.
+    """
+
+    def __init__(self, event_queue: queue.Queue):
+        self._q = event_queue
+        self._root = tk.Tk()
+        self._root.title('LLM Drone Agent')
+        self._root.resizable(True, True)
+        self._build()
+
+    def _build(self) -> None:
+        self._root.columnconfigure(0, weight=1)
+        self._root.rowconfigure(0, weight=1)
+
+        frame = tk.Frame(self._root)
+        frame.grid(row=0, column=0, sticky='nsew', padx=8, pady=8)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+
+        # Chat log
+        self._log = scrolledtext.ScrolledText(
+            frame, state='disabled', wrap=tk.WORD,
+            width=55, height=22, font=('Helvetica', 11),
+        )
+        self._log.grid(row=0, column=0, columnspan=2, sticky='nsew', pady=(0, 6))
+        self._log.tag_config('user',  foreground='#1a73e8', font=('Helvetica', 11, 'bold'))
+        self._log.tag_config('agent', foreground='#202124')
+        self._log.tag_config('tool',  foreground='#7b4f9e', font=('Helvetica', 10, 'italic'))
+        self._log.tag_config('error', foreground='#c5221f')
+
+        # Input row
+        self._entry = tk.Entry(frame, font=('Helvetica', 11))
+        self._entry.grid(row=1, column=0, sticky='ew', padx=(0, 6))
+        self._entry.bind('<Return>', self._on_submit)
+
+        send_btn = tk.Button(
+            frame, text='Send', font=('Helvetica', 11),
+            command=self._on_submit, width=8,
+        )
+        send_btn.grid(row=1, column=1, sticky='e')
+
+    def _on_submit(self, _event=None) -> None:
+        text = self._entry.get().strip()
+        if not text:
+            return
+        self._entry.delete(0, tk.END)
+        self.append(f'You: {text}\n', tag='user')
+        self._q.put(('user_message', text))
+
+    def append(self, text: str, tag: str = 'agent') -> None:
+        """Thread-safe append to chat log."""
+        def _do():
+            self._log.configure(state='normal')
+            self._log.insert(tk.END, text, tag)
+            self._log.see(tk.END)
+            self._log.configure(state='disabled')
+        self._root.after(0, _do)
+
+    def run(self) -> None:
+        self._root.mainloop()
+
+
+# ===========================================================================
+# ROS2 Node
+# ===========================================================================
+
+SYSTEM_PROMPT_TEMPLATE = """\
+You are an autonomous drone assistant.  You control a real flying drone.
+Always call the appropriate tool — do not just describe what you would do.
+
+Current objects detected in the scene:
+{semantic_map_text}
+
+Drone position: ({drone_x:.2f}, {drone_y:.2f}, {drone_z:.2f}) metres
+
+Rules:
+- To navigate, call navigate_to(label) with the exact label from the object list.
+- If an object is not in the list, call add_detection_class(label) and then navigate_to.
+- If the user asks what is visible, call list_objects().
+- Keep replies concise.
+"""
+
+
+class LLMAgentNode(Node):
+
+    def __init__(self, gui: ChatGUI, event_queue: queue.Queue):
+        super().__init__('llm_agent')
+        self._gui = gui
+        self._q   = event_queue
+
+        # ---- Parameters ----
+        self.declare_parameter('goal_z_offset', 0.0)
+        self._z_offset = self.get_parameter('goal_z_offset').value
+
+        # ---- LLM client ----
+        try:
+            self._llm = LLMClient()
+        except EnvironmentError as e:
+            self.get_logger().error(str(e))
+            self._llm = None
+
+        # ---- Shared state ----
+        self._lock          = threading.Lock()
+        self._semantic_map: Dict[str, Optional[List[float]]] = {}
+        self._drone_pose:   Optional[PoseStamped] = None
+        self._conversation: List[Dict] = []   # rolling message history
+
+        # ---- QoS ----
+        sensor_qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        reliable_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+        )
+
+        # ---- Subscribers ----
+        self.create_subscription(String,      '/semantic_map',             self._map_cb,  reliable_qos)
+        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb, sensor_qos)
+
+        # ---- Publishers ----
+        self._pub_goal    = self.create_publisher(PoseStamped, '/motion_planner/goal',       10)
+        self._pub_classes = self.create_publisher(String,      '/yolo_detector/set_classes', 10)
+        self._pub_status  = self.create_publisher(String,      '/llm_agent/status',          10)
+
+        # ---- Event timer (polls the GUI queue) ----
+        self.create_timer(0.05, self._poll_queue)
+
+        self.get_logger().info('LLMAgentNode ready.')
+
+    # ------------------------------------------------------------------
+    # ROS2 callbacks
+    # ------------------------------------------------------------------
+
+    def _map_cb(self, msg: String) -> None:
+        try:
+            data = json.loads(msg.data)
+            with self._lock:
+                self._semantic_map = data
+        except json.JSONDecodeError:
+            pass
+
+    def _pose_cb(self, msg: PoseStamped) -> None:
+        with self._lock:
+            self._drone_pose = msg
+
+    # ------------------------------------------------------------------
+    # GUI event pump
+    # ------------------------------------------------------------------
+
+    def _poll_queue(self) -> None:
+        try:
+            event, payload = self._q.get_nowait()
+        except queue.Empty:
+            return
+        if event == 'user_message':
+            threading.Thread(target=self._handle_message, args=(payload,), daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # LLM conversation
+    # ------------------------------------------------------------------
+
+    def _handle_message(self, user_text: str) -> None:
+        if self._llm is None:
+            self._gui.append('Agent: LLM client not initialised (check OPENROUTER_API_KEY).\n', 'error')
+            return
+
+        self._set_status('Calling LLM…')
+
+        with self._lock:
+            sem_map  = dict(self._semantic_map)
+            pose     = self._drone_pose
+
+        system_prompt = self._build_system_prompt(sem_map, pose)
+
+        # Build messages: system + rolling history + new user message
+        messages = (
+            [{"role": "system", "content": system_prompt}]
+            + self._conversation[-10:]  # keep last 5 exchanges
+            + [{"role": "user", "content": user_text}]
+        )
+
+        try:
+            completion = self._llm.chat_with_tools(messages, DRONE_TOOLS)
+        except Exception as e:
+            self._gui.append(f'Agent: LLM error — {e}\n', 'error')
+            self._set_status(f'LLM error: {e}')
+            return
+
+        # Handle tool calls
+        tool_calls = self._llm.extract_tool_calls(completion)
+        assistant_text = self._llm.get_text_reply(completion) or ''
+
+        if tool_calls:
+            for tc in tool_calls:
+                reply = self._execute_tool(tc['name'], tc['arguments'])
+                self._gui.append(f'[tool] {tc["name"]}({tc["arguments"]}) → {reply}\n', 'tool')
+                # Feed result back to conversation
+                self._conversation.append({"role": "user",      "content": user_text})
+                self._conversation.append({"role": "assistant",  "content": f'{tc["name"]}({tc["arguments"]})'})
+                self._conversation.append({"role": "user",       "content": f'Tool result: {reply}'})
+        elif assistant_text:
+            self._gui.append(f'Agent: {assistant_text}\n', 'agent')
+            self._conversation.append({"role": "user",      "content": user_text})
+            self._conversation.append({"role": "assistant",  "content": assistant_text})
+
+        self._set_status('Ready.')
+
+    # ------------------------------------------------------------------
+    # Tool executor
+    # ------------------------------------------------------------------
+
+    def _execute_tool(self, name: str, args: Dict) -> str:
+        if name == 'navigate_to':
+            return self._tool_navigate_to(args.get('label', ''))
+        if name == 'list_objects':
+            return self._tool_list_objects()
+        if name == 'add_detection_class':
+            return self._tool_add_class(args.get('label', ''))
+        return f'Unknown tool: {name}'
+
+    def _tool_navigate_to(self, label: str) -> str:
+        with self._lock:
+            entry = self._semantic_map.get(label)
+
+        if entry is None:
+            return (
+                f"'{label}' is not in the semantic map. "
+                "Call add_detection_class(label) to start looking for it."
+            )
+
+        if not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
+            return f"'{label}' detected but 3-D position unknown (no depth data yet)."
+
+        x, y, z = float(entry[0]), float(entry[1]), float(entry[2]) + self._z_offset
+
+        goal = PoseStamped()
+        goal.header.stamp    = self.get_clock().now().to_msg()
+        goal.header.frame_id = 'map'
+        goal.pose.position.x = x
+        goal.pose.position.y = y
+        goal.pose.position.z = z
+        goal.pose.orientation = Quaternion(w=1.0)
+        self._pub_goal.publish(goal)
+
+        reply = f"Navigating to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        self._gui.append(f'Agent: {reply}\n', 'agent')
+        self._set_status(reply)
+        return reply
+
+    def _tool_list_objects(self) -> str:
+        with self._lock:
+            sem_map = dict(self._semantic_map)
+        if not sem_map:
+            return 'No objects detected yet.'
+        lines = []
+        for label, xyz in sem_map.items():
+            if xyz and len(xyz) >= 3 and xyz[2] is not None:
+                lines.append(f'  {label}: ({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m')
+            else:
+                lines.append(f'  {label}: position unknown (no depth)')
+        return 'Objects in scene:\n' + '\n'.join(lines)
+
+    def _tool_add_class(self, label: str) -> str:
+        with self._lock:
+            classes = list(set(list(self._semantic_map.keys()) + [label]))
+        msg = String()
+        msg.data = json.dumps(classes)
+        self._pub_classes.publish(msg)
+        return f"Added '{label}' to detection classes: {classes}"
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _build_system_prompt(self, sem_map: Dict, pose: Optional[PoseStamped]) -> str:
+        if sem_map:
+            lines = []
+            for label, xyz in sem_map.items():
+                if xyz and len(xyz) >= 3 and xyz[2] is not None:
+                    lines.append(f'  - {label}: ({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m')
+                else:
+                    lines.append(f'  - {label}: position unknown')
+            map_text = '\n'.join(lines)
+        else:
+            map_text = '  (none detected yet)'
+
+        if pose:
+            dx = pose.pose.position.x
+            dy = pose.pose.position.y
+            dz = pose.pose.position.z
+        else:
+            dx = dy = dz = 0.0
+
+        return SYSTEM_PROMPT_TEMPLATE.format(
+            semantic_map_text=map_text,
+            drone_x=dx, drone_y=dy, drone_z=dz,
+        )
+
+    def _set_status(self, text: str) -> None:
+        msg = String()
+        msg.data = text
+        self._pub_status.publish(msg)
+
+
+# ===========================================================================
+# Entry point
+# ===========================================================================
+
+def main(args=None):
+    rclpy.init(args=args)
+
+    event_queue = queue.Queue()
+    gui = ChatGUI(event_queue)
+
+    node = LLMAgentNode(gui, event_queue)
+
+    # ROS2 spins on the main thread; Tkinter runs in a daemon thread
+    gui_thread = threading.Thread(target=gui.run, daemon=True)
+    gui_thread.start()
+
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
