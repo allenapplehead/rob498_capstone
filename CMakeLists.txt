@@ -26,6 +26,17 @@ install(PROGRAMS
   recovery/display_image.py
   DESTINATION lib/${PROJECT_NAME}/
 )
+install(PROGRAMS
+  exercise2/redirect_pose.py
+  exercise2/comm_node.py
+  exercise2/drone_controller.py
+  recovery/detect_target.py
+  recovery/recovery.py
+  recovery/visual_servo.py
+  recovery/pub_img.py
+  recovery/display_image.py
+  DESTINATION lib/${PROJECT_NAME}/
+)
 
 install(PROGRAMS
   # Core nodes
