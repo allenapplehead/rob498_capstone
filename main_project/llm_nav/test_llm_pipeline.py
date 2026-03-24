@@ -139,6 +139,8 @@ Drone position: ({drone_x:.2f}, {drone_y:.2f}, {drone_z:.2f}) metres
 
 Rules:
 - To navigate, call navigate_to(label) with the exact label from the object list.
+- For multi-step routes (e.g. "go to apple then chair"), call navigate_to once per
+  destination in order — the drone will complete each leg before starting the next.
 - If an object is not in the list, call add_detection_class(label) and inform the user.
 - If the user asks what is visible, call list_objects().
 - Keep replies concise.
@@ -303,21 +305,22 @@ def handle_navigate_to(
     label: str,
     query_text: str,
     sem_map: dict,
-    drone_pos: tuple,
+    current_pos: list,      # mutable [x, y, z] — updated in place on success
     planner: 'VoxelAStarPlanner',
     obstacles: list,
     output_dir: str,
 ) -> str:
-    entry = sem_map.get(label)
-    if entry is None:
+    if label not in sem_map:
         return (
             f"'{label}' is not in the semantic map. "
             "Call add_detection_class(label) to start looking for it."
         )
-    if not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
+    entry = sem_map[label]
+    if entry is None or not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
         return f"'{label}' detected but 3-D position unknown (no depth data)."
 
-    goal = (float(entry[0]), float(entry[1]), float(entry[2]))
+    goal      = (float(entry[0]), float(entry[1]), float(entry[2]))
+    drone_pos = tuple(current_pos)
 
     import time
     t0   = time.perf_counter()
@@ -341,6 +344,9 @@ def handle_navigate_to(
         sem_map=sem_map,
         output_dir=output_dir,
     )
+
+    # Advance simulated drone position to the goal for the next leg
+    current_pos[0], current_pos[1], current_pos[2] = goal
 
     return (
         f"Navigating to '{label}' at {goal}. "
@@ -376,7 +382,7 @@ def execute_tool(
     args: dict,
     query_text: str,
     sem_map: dict,
-    drone_pos: tuple,
+    current_pos: list,      # mutable [x, y, z]
     planner: 'VoxelAStarPlanner',
     obstacles: list,
     output_dir: str,
@@ -384,7 +390,7 @@ def execute_tool(
     if name == 'navigate_to':
         return handle_navigate_to(
             args.get('label', ''), query_text,
-            sem_map, drone_pos, planner, obstacles, output_dir,
+            sem_map, current_pos, planner, obstacles, output_dir,
         )
     if name == 'list_objects':
         return handle_list_objects(sem_map)
@@ -401,7 +407,7 @@ def run_query(
     query_text: str,
     llm: 'LLMClient',
     sem_map: dict,
-    drone_pos: tuple,
+    current_pos: list,      # mutable [x, y, z] — updated in place across legs
     planner: 'VoxelAStarPlanner',
     obstacles: list,
     conversation: list,
@@ -409,7 +415,7 @@ def run_query(
 ) -> None:
     """Process one user query through the full LLM + planner pipeline."""
 
-    system_prompt = build_system_prompt(sem_map, drone_pos)
+    system_prompt = build_system_prompt(sem_map, tuple(current_pos))
     messages = (
         [{"role": "system", "content": system_prompt}]
         + conversation[-10:]
@@ -435,7 +441,7 @@ def run_query(
         print(f'[tool] {tc["name"]}({tc["arguments"]})')
         result = execute_tool(
             tc['name'], tc['arguments'],
-            query_text, sem_map, drone_pos, planner, obstacles, output_dir,
+            query_text, sem_map, current_pos, planner, obstacles, output_dir,
         )
         print(f'  → {result}')
 
@@ -491,6 +497,8 @@ def main():
     for label, xyz in sem_map.items():
         pos = f'({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m' if xyz else 'position unknown'
         print(f'  {label}: {pos}')
+    # Mutable so multi-leg routes update the simulated drone position between legs
+    current_pos = list(FAKE_DRONE_POS)
     print(f'Drone at: {FAKE_DRONE_POS}')
 
     # --- Init LLM client -----------------------------------------------------
@@ -505,7 +513,7 @@ def main():
     # --- Single-query or interactive REPL ------------------------------------
     if args.query:
         run_query(
-            args.query, llm, sem_map, FAKE_DRONE_POS,
+            args.query, llm, sem_map, current_pos,
             planner, obstacles, conversation, args.output,
         )
     else:
@@ -522,7 +530,7 @@ def main():
                 print('Bye.')
                 break
             run_query(
-                text, llm, sem_map, FAKE_DRONE_POS,
+                text, llm, sem_map, current_pos,
                 planner, obstacles, conversation, args.output,
             )
 
