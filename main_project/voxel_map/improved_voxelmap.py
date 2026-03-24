@@ -57,8 +57,6 @@ def q_rotate(q, v):
 
 def transform_point(p, trans, rot):
     """Transform point p using translation trans and rotation rot."""
-    # test
-    return (p[0], p[1], p[2])
     pr = q_rotate(rot, p)
     return (pr[0] + trans[0], pr[1] + trans[1], pr[2] + trans[2])
 
