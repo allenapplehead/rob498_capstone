@@ -39,7 +39,7 @@ class LLMClient:
         print(tc["name"], tc["arguments"])
     """
 
-    def __init__(self, model: str = "google/gemini-2.0-flash-exp:free"):
+    def __init__(self, model: str = "meta-llama/llama-3.3-70b-instruct:free"):
         load_dotenv()
         api_key = os.getenv("OPENROUTER_API_KEY")
         if not api_key:
