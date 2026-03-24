@@ -104,21 +104,36 @@ def _pillar_voxels(cx: float, cy: float, z_min: float, z_max: float,
 
 def build_obstacles(voxel_size: float) -> list:
     """
-    Three simple pillars placed between the drone origin and the default
-    object positions, so the motion planner has something to route around.
-
-        Drone (0, 0) → pillar at (1.2, 0.8) → apple (1.0, 1.5)
-                     → pillar at (1.8, 2.2) → chair  (3.0, 3.0)
-                     → pillar at (2.8, 1.5) → bottle (2.5, 0.5)
+    Dense pillar field matching the standalone test environment.
+    Each pillar is a 2×2 voxel (0.2 × 0.2 m) column at varying heights.
     """
     pillar_specs = [
-        (1.2, 0.8,  0.1, 1.5),
-        (1.8, 2.2,  0.1, 1.4),
-        (2.8, 1.5,  0.1, 1.3),
+        # first wall (x ≈ 1.0)
+        (1.0, 0.4,  0.1, 1.8),
+        (1.0, 1.0,  0.1, 2.0),
+        (1.0, 1.8,  0.1, 1.5),
+        (1.0, 2.6,  0.1, 1.8),
+        # mid wall (x ≈ 2.0)
+        (2.0, 0.2,  0.1, 1.6),
+        (2.0, 1.2,  0.1, 2.2),
+        (2.0, 2.0,  0.1, 1.4),
+        (2.0, 3.2,  0.1, 1.9),
+        # back field scatter
+        (2.6, 0.8,  0.1, 1.3),
+        (2.8, 2.5,  0.1, 2.0),
+        (3.2, 1.5,  0.1, 1.7),
+        (3.4, 0.4,  0.1, 1.2),
+        (2.7, 2.4,  0.1, 1.5),
+        # low horizontal shelf forcing altitude changes
+        (1.4, 0.6,  0.6, 0.9),
+        (1.4, 0.8,  0.6, 0.9),
+        (1.4, 1.0,  0.6, 0.9),
+        (1.4, 1.2,  0.6, 0.9),
+        (1.4, 1.4,  0.6, 0.9),
+        (1.4, 1.6,  0.6, 0.9),
     ]
     voxels = []
     for cx, cy, z_lo, z_hi in pillar_specs:
-        # 2 × 2 voxel cross-section for each pillar
         for dx in (0.0, voxel_size):
             for dy in (0.0, voxel_size):
                 voxels.extend(_pillar_voxels(cx + dx, cy + dy, z_lo, z_hi, voxel_size))

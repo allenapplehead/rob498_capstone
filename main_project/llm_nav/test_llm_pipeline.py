@@ -94,8 +94,6 @@ from fast_motion_planner import VoxelAStarPlanner        # noqa: E402
 # ---------------------------------------------------------------------------
 
 try:
-    import matplotlib
-    matplotlib.use('Agg')          # non-interactive backend — safe everywhere
     import matplotlib.pyplot as plt
     from mpl_toolkits.mplot3d import Axes3D               # noqa: F401
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
@@ -153,17 +151,54 @@ Rules:
 
 def build_fake_obstacles() -> list:
     """
-    Three pillars placed between the drone and the objects to make the
-    planned paths more interesting.  Each pillar occupies a 0.2 x 0.2 m
-    column from z=0.1 to z=1.5 m.
+    Dense pillar field spread across the planning volume.
+    Each pillar is a 2x2 voxel (0.2 x 0.2 m) column at varying heights.
+
+    Layout (X right, Y up in top-down view, drone at origin):
+      - Row of 4 pillars across y at x≈1.0  (first wall between drone and objects)
+      - Row of 4 pillars across y at x≈2.0  (mid-field wall)
+      - Scattered tall pillars in the back half force the planner to weave
+      - A low horizontal barrier at z=0.6-0.8 forces altitude changes
     """
-    pillar_centres = [(1.2, 0.8), (1.8, 2.2), (2.8, 1.5)]
+    vs = VOXEL_SIZE
+
+    # (cx, cy, z_bottom, z_top)
+    pillar_specs = [
+        # --- first wall (x ≈ 1.0) ---
+        (1.0, 0.4,  0.1, 1.8),
+        (1.0, 1.0,  0.1, 2.0),
+        (1.0, 1.8,  0.1, 1.5),
+        (1.0, 2.6,  0.1, 1.8),
+        # --- mid wall (x ≈ 2.0) ---
+        (2.0, 0.2,  0.1, 1.6),
+        (2.0, 1.2,  0.1, 2.2),
+        (2.0, 2.0,  0.1, 1.4),
+        (2.0, 3.2,  0.1, 1.9),
+        # --- back field scatter ---
+        (2.6, 0.8,  0.1, 1.3),
+        (2.8, 2.5,  0.1, 2.0),
+        (3.2, 1.5,  0.1, 1.7),
+        (3.4, 0.4,  0.1, 1.2),
+        (2.7, 2.4,  0.1, 1.5),
+        # --- low horizontal shelf at x=1.5, blocking z=0.6-0.8 ---
+        # forces planner to go over or under
+        (1.4, 0.6,  0.6, 0.9),
+        (1.4, 0.8,  0.6, 0.9),
+        (1.4, 1.0,  0.6, 0.9),
+        (1.4, 1.2,  0.6, 0.9),
+        (1.4, 1.4,  0.6, 0.9),
+        (1.4, 1.6,  0.6, 0.9),
+    ]
+
     voxels = []
-    for px, py in pillar_centres:
-        for iz in range(1, 16):       # 0.1 m → 1.5 m
-            for dx in (0.0, 0.1):
-                for dy in (0.0, 0.1):
-                    voxels.append((px + dx, py + dy, iz * VOXEL_SIZE))
+    for cx, cy, z_lo, z_hi in pillar_specs:
+        iz = int(round(z_lo / vs))
+        iz_max = int(round(z_hi / vs))
+        while iz <= iz_max:
+            for dx in (0.0, vs):
+                for dy in (0.0, vs):
+                    voxels.append((cx + dx, cy + dy, iz * vs))
+            iz += 1
     return voxels
 
 
@@ -293,7 +328,7 @@ def save_visualization(
     safe = label.replace(' ', '_').replace('/', '_')
     path = os.path.join(output_dir, f'llm_nav_{safe}_{ts}.png')
     fig.savefig(path, dpi=140, bbox_inches='tight')
-    plt.close(fig)
+    plt.show()
     return path
 
 
