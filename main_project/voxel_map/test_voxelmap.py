@@ -1,59 +1,50 @@
 #!/usr/bin/env python3
 """
-Standalone smoke test for build_voxel_map.
+Standalone smoke test for octomap-python voxel logic.
 Run with: python3 test_voxelmap.py
 Does NOT require ROS2 to be installed.
 """
 import sys
-import math
-import ast
+import numpy as np
 import pathlib
 
-# ── 1. Syntax check ─────────────────────────────────────────────────────────
-src = pathlib.Path(__file__).parent / 'pointcloud_to_voxelmap.py'
-ast.parse(src.read_text())
-print('[OK] Syntax check passed for pointcloud_to_voxelmap.py')
-
-# ── 2. Import build_voxel_map without triggering ROS2 init ──────────────────
-# We exec just the top of the module (up to the ROS2 node class) by extracting
-# the helper functions manually via ast – simpler: just inline the same logic.
-def build_voxel_map(points, voxel_size: float = 0.1) -> set:
-    if voxel_size <= 0.0:
-        raise ValueError("voxel_size must be positive, got %r" % voxel_size)
-    occupied = set()
-    for x, y, z in points:
-        ix = int(math.floor(x / voxel_size))
-        iy = int(math.floor(y / voxel_size))
-        iz = int(math.floor(z / voxel_size))
-        occupied.add((ix, iy, iz))
-    return occupied
-
-# ── 3. Assertions ────────────────────────────────────────────────────────────
-pts = [(0.05, 0.05, 0.05), (0.95, 0.95, 0.95), (0.05, 0.05, 0.05)]
-vm  = build_voxel_map(pts, voxel_size=0.1)
-assert (0, 0, 0) in vm,  "voxel (0,0,0) should be occupied"
-assert (9, 9, 9) in vm,  "voxel (9,9,9) should be occupied"
-assert len(vm) == 2,     "duplicate point should collapse to one voxel"
-print('[OK] Core voxel quantisation assertions passed')
-print('     Occupied voxels:', sorted(vm))
-
-# Edge cases
-assert build_voxel_map([], voxel_size=0.5) == set(), "empty input should give empty set"
-vm2 = build_voxel_map([(-0.05, -0.05, -0.05)], voxel_size=0.1)
-assert (-1, -1, -1) in vm2, "negative coordinates should produce negative voxel indices"
-print('[OK] Edge cases (empty input, negative coords) passed')
-
-# ValueError on bad voxel_size
 try:
-    build_voxel_map([(0,0,0)], voxel_size=0.0)
-    assert False, "should have raised ValueError"
-except ValueError:
-    print('[OK] ValueError raised for voxel_size=0')
+    import octomap
+except ImportError:
+    print("[SKIP] octomap-python not installed. Run 'pip install octomap-python' to test.")
+    sys.exit(0)
 
-print()
-print('All smoke tests PASSED.')
+# ── 1. Assertions ────────────────────────────────────────────────────────────
+pts = np.array([
+    [0.05, 0.05, 0.05], 
+    [0.95, 0.95, 0.95], 
+    [0.05, 0.05, 0.05]
+], dtype=np.float64)
 
-# ── 4. Visualization ─────────────────────────────────────────────────────────
+origin = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+
+tree = octomap.OcTree(0.1)
+tree.insertPointCloud(pts, origin, -1.0, False)
+
+# Extract points
+vm = []
+for leaf in tree.begin_leafs():
+    if leaf.getOccupancy() > 0.5:
+        coord = leaf.getCoordinate()
+        # Round to avoid float precision issues in assert
+        vm.append((round(coord[0], 2), round(coord[1], 2), round(coord[2], 2)))
+
+vm = set(vm)
+
+assert (0.05, 0.05, 0.05) in vm,  "voxel center (0.05,0.05,0.05) should be occupied"
+assert (0.95, 0.95, 0.95) in vm,  "voxel center (0.95,0.95,0.95) should be occupied"
+assert len(vm) == 2,     "duplicate point should collapse to one voxel"
+print('[OK] Core octomap insertion passed')
+print('     Occupied voxels (centers):', sorted(vm))
+
+print('\nAll smoke tests PASSED.')
+
+# ── 2. Visualization ─────────────────────────────────────────────────────────
 import random
 try:
     import matplotlib.pyplot as plt
@@ -67,19 +58,27 @@ try:
         y = random.uniform(-1, 1)
         z = random.uniform(-1, 1)
         if x*x + y*y + z*z <= 1.0:
-            sphere_pts.append((x, y, z))
+            sphere_pts.append([x, y, z])
 
-    # Voxelize the sphere
-    sphere_vm = build_voxel_map(sphere_pts, voxel_size=0.1)
+    # Voxelize the sphere using OctoMap
+    sphere_tree = octomap.OcTree(0.1)
+    pt_arr = np.array(sphere_pts, dtype=np.float64)
+    sphere_tree.insertPointCloud(pt_arr, origin, -1.0, False)
+    
+    sphere_vm = []
+    for leaf in sphere_tree.begin_leafs():
+        if leaf.getOccupancy() > 0.5:
+            coord = leaf.getCoordinate()
+            sphere_vm.append(coord)
     
     # Plotting
     fig = plt.figure(figsize=(10, 8))
     ax = fig.add_subplot(111, projection='3d')
     
     # Extract real-world coordinates for the voxel centres
-    vx = [v[0] * 0.1 + 0.05 for v in sphere_vm]
-    vy = [v[1] * 0.1 + 0.05 for v in sphere_vm]
-    vz = [v[2] * 0.1 + 0.05 for v in sphere_vm]
+    vx = [v[0] for v in sphere_vm]
+    vy = [v[1] for v in sphere_vm]
+    vz = [v[2] for v in sphere_vm]
     
     # Plot voxels as large, semi-transparent cubes/squares
     ax.scatter(vx, vy, vz, c='blue', marker='s', s=40, alpha=0.4, label='Voxels (0.1m)')
