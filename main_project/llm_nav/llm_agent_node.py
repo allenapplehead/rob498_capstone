@@ -186,7 +186,6 @@ class LLMAgentNode(Node):
         self._goal_queue:    List[tuple] = []   # list of (label, x, y, z)
         self._current_goal:  Optional[tuple] = None  # (x, y, z) currently active
         self._nav_active:    bool = False
-        self._ARRIVAL_THRESH = 0.3   # metres
 
         # ---- QoS ----
         sensor_qos = QoSProfile(
@@ -201,8 +200,9 @@ class LLMAgentNode(Node):
         )
 
         # ---- Subscribers ----
-        self.create_subscription(String,      '/semantic_map',             self._map_cb,  reliable_qos)
-        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb, sensor_qos)
+        self.create_subscription(String,      '/semantic_map',              self._map_cb,    reliable_qos)
+        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,   sensor_qos)
+        self.create_subscription(String,      '/motion_planner/status',     self._status_cb, reliable_qos)
 
         # ---- Publishers ----
         self._pub_goal    = self.create_publisher(PoseStamped, '/motion_planner/goal',       10)
@@ -211,8 +211,6 @@ class LLMAgentNode(Node):
 
         # ---- Event timer (polls the GUI queue) ----
         self.create_timer(0.05, self._poll_queue)
-        # ---- Arrival check (2 Hz) ----
-        self.create_timer(0.5,  self._check_arrival)
 
         self.get_logger().info('LLMAgentNode ready.')
 
@@ -358,28 +356,17 @@ class LLMAgentNode(Node):
         self._pub_goal.publish(goal)
         self.get_logger().info(f"Dispatched goal: '{label}' → ({x:.2f}, {y:.2f}, {z:.2f})")
 
-    def _check_arrival(self) -> None:
-        """Timer callback: detect when the drone reaches the current goal."""
-        with self._lock:
-            if not self._nav_active or self._current_goal is None:
-                return
-            pose = self._drone_pose
-            gx, gy, gz = self._current_goal
-
-        if pose is None:
+    def _status_cb(self, msg: String) -> None:
+        """Listen to the motion planner status and dispatch the next queued goal on completion."""
+        if not msg.data.startswith('DONE'):
             return
-
-        dx = pose.pose.position.x - gx
-        dy = pose.pose.position.y - gy
-        dz = pose.pose.position.z - gz
-        dist = (dx * dx + dy * dy + dz * dz) ** 0.5
-
-        if dist < self._ARRIVAL_THRESH:
-            with self._lock:
-                self._nav_active   = False
-                self._current_goal = None
-            self.get_logger().info(f'Arrived at goal (dist={dist:.2f} m). Checking queue...')
-            self._try_dispatch_next()
+        with self._lock:
+            if not self._nav_active:
+                return
+            self._nav_active   = False
+            self._current_goal = None
+        self.get_logger().info(f'Motion planner reported DONE. Checking queue...')
+        self._try_dispatch_next()
 
     def _tool_list_objects(self) -> str:
         with self._lock:
