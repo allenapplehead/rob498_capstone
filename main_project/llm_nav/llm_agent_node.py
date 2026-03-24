@@ -150,6 +150,8 @@ Drone position: ({drone_x:.2f}, {drone_y:.2f}, {drone_z:.2f}) metres
 
 Rules:
 - To navigate, call navigate_to(label) with the exact label from the object list.
+- For multi-step routes (e.g. "go to apple then chair"), call navigate_to once per
+  destination in order — the drone will complete each leg before starting the next.
 - If an object is not in the list, call add_detection_class(label) and then navigate_to.
 - If the user asks what is visible, call list_objects().
 - Keep replies concise.
@@ -180,6 +182,12 @@ class LLMAgentNode(Node):
         self._drone_pose:   Optional[PoseStamped] = None
         self._conversation: List[Dict] = []   # rolling message history
 
+        # ---- Goal queue (multi-step navigation) ----
+        self._goal_queue:    List[tuple] = []   # list of (label, x, y, z)
+        self._current_goal:  Optional[tuple] = None  # (x, y, z) currently active
+        self._nav_active:    bool = False
+        self._ARRIVAL_THRESH = 0.3   # metres
+
         # ---- QoS ----
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -203,6 +211,8 @@ class LLMAgentNode(Node):
 
         # ---- Event timer (polls the GUI queue) ----
         self.create_timer(0.05, self._poll_queue)
+        # ---- Arrival check (2 Hz) ----
+        self.create_timer(0.5,  self._check_arrival)
 
         self.get_logger().info('LLMAgentNode ready.')
 
@@ -299,18 +309,44 @@ class LLMAgentNode(Node):
 
     def _tool_navigate_to(self, label: str) -> str:
         with self._lock:
-            entry = self._semantic_map.get(label)
+            sem_map = dict(self._semantic_map)
 
-        if label not in self._semantic_map:
+        if label not in sem_map:
             return (
                 f"'{label}' is not in the semantic map. "
                 "Call add_detection_class(label) to start looking for it."
             )
 
+        entry = sem_map[label]
         if entry is None or not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
             return f"'{label}' detected but 3-D position unknown (no depth data yet)."
 
-        x, y, z = float(entry[0]), float(entry[1]), float(entry[2]) + self._z_offset
+        x = float(entry[0])
+        y = float(entry[1])
+        z = float(entry[2]) + self._z_offset
+
+        with self._lock:
+            self._goal_queue.append((label, x, y, z))
+            queue_len = len(self._goal_queue)
+
+        self._try_dispatch_next()
+
+        if queue_len == 1 and not self._nav_active:
+            reply = f"Navigating to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        else:
+            reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m (position {queue_len} in route)."
+        self._gui.append(f'Agent: {reply}\n', 'agent')
+        self._set_status(reply)
+        return reply
+
+    def _try_dispatch_next(self) -> None:
+        """Send the next queued goal if the drone is not currently navigating."""
+        with self._lock:
+            if self._nav_active or not self._goal_queue:
+                return
+            label, x, y, z = self._goal_queue.pop(0)
+            self._current_goal = (x, y, z)
+            self._nav_active   = True
 
         goal = PoseStamped()
         goal.header.stamp    = self.get_clock().now().to_msg()
@@ -320,11 +356,30 @@ class LLMAgentNode(Node):
         goal.pose.position.z = z
         goal.pose.orientation = Quaternion(w=1.0)
         self._pub_goal.publish(goal)
+        self.get_logger().info(f"Dispatched goal: '{label}' → ({x:.2f}, {y:.2f}, {z:.2f})")
 
-        reply = f"Navigating to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
-        self._gui.append(f'Agent: {reply}\n', 'agent')
-        self._set_status(reply)
-        return reply
+    def _check_arrival(self) -> None:
+        """Timer callback: detect when the drone reaches the current goal."""
+        with self._lock:
+            if not self._nav_active or self._current_goal is None:
+                return
+            pose = self._drone_pose
+            gx, gy, gz = self._current_goal
+
+        if pose is None:
+            return
+
+        dx = pose.pose.position.x - gx
+        dy = pose.pose.position.y - gy
+        dz = pose.pose.position.z - gz
+        dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+
+        if dist < self._ARRIVAL_THRESH:
+            with self._lock:
+                self._nav_active   = False
+                self._current_goal = None
+            self.get_logger().info(f'Arrived at goal (dist={dist:.2f} m). Checking queue...')
+            self._try_dispatch_next()
 
     def _tool_list_objects(self) -> str:
         with self._lock:
