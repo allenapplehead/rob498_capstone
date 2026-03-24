@@ -39,7 +39,7 @@ class LLMClient:
         print(tc["name"], tc["arguments"])
     """
 
-    def __init__(self, model: str = "meta-llama/llama-3.3-70b-instruct:free"):
+    def __init__(self, model: str = "nvidia/nemotron-3-super-120b-a12b:free"):
         load_dotenv()
         api_key = os.getenv("OPENROUTER_API_KEY")
         if not api_key:
@@ -165,6 +165,24 @@ DRONE_TOOLS = [
         name="list_objects",
         description="Return a list of all objects currently visible in the semantic map with their 3-D positions.",
         parameters={"type": "object", "properties": {}},
+    ),
+    make_tool(
+        name="navigate_to_position",
+        description=(
+            "Fly the drone to an explicit 3-D world coordinate (x, y, z) in metres. "
+            "Use this when the user gives a specific position or says 'go to the origin', "
+            "'return home', 'go to (x, y, z)', etc. "
+            "The origin/home position is (0, 0, 1)."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "x": {"type": "number", "description": "X coordinate in metres."},
+                "y": {"type": "number", "description": "Y coordinate in metres."},
+                "z": {"type": "number", "description": "Z (altitude) coordinate in metres."},
+            },
+            "required": ["x", "y", "z"],
+        },
     ),
     make_tool(
         name="add_detection_class",
