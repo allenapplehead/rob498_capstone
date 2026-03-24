@@ -301,13 +301,13 @@ class LLMAgentNode(Node):
         with self._lock:
             entry = self._semantic_map.get(label)
 
-        if entry is None:
+        if label not in self._semantic_map:
             return (
                 f"'{label}' is not in the semantic map. "
                 "Call add_detection_class(label) to start looking for it."
             )
 
-        if not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
+        if entry is None or not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
             return f"'{label}' detected but 3-D position unknown (no depth data yet)."
 
         x, y, z = float(entry[0]), float(entry[1]), float(entry[2]) + self._z_offset
