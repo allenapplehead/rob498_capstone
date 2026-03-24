@@ -558,7 +558,7 @@ def run_query(
         agent_text = llm.get_text_reply(completion) or ''
 
         if agent_text:
-            print(f'Agent: {agent_text}')
+            print(f'Jingler Agent: {agent_text}')
 
         if not tool_calls:
             # LLM is done — record the exchange and stop looping

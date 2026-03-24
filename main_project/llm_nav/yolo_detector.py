@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+
+# THIS FILE DOESNT GET USED RIGHT NOW ITS JUST A SKELETON
+
+
 """
 yolo_detector.py
 ================
