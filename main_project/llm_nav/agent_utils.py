@@ -39,6 +39,7 @@ class LLMClient:
         print(tc["name"], tc["arguments"])
     """
 
+    # nvidia/nemotron-3-super-120b-a12b:free is good
     def __init__(self, model: str = "nvidia/nemotron-3-super-120b-a12b:free"):
         load_dotenv()
         api_key = os.getenv("OPENROUTER_API_KEY")
