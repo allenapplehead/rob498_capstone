@@ -484,12 +484,12 @@ def main(args=None):
 
     node = LLMAgentNode(gui, event_queue)
 
-    # ROS2 spins on the main thread; Tkinter runs in a daemon thread
-    gui_thread = threading.Thread(target=gui.run, daemon=True)
-    gui_thread.start()
+    # Tkinter MUST run on the main thread; ROS2 spins in a daemon thread
+    ros_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    ros_thread.start()
 
     try:
-        rclpy.spin(node)
+        gui.run()  # blocks until window is closed
     except KeyboardInterrupt:
         pass
     finally:
