@@ -34,6 +34,7 @@ Prerequisites
 
 import argparse
 import datetime
+import json
 import os
 import sys
 import types as _types
@@ -135,10 +136,16 @@ Current objects detected in the scene:
 
 Drone position: ({drone_x:.2f}, {drone_y:.2f}, {drone_z:.2f}) metres
 
+Planning volume (hard limits — reject any coordinate outside these):
+  X: {xmin:.1f} → {xmax:.1f} m,  Y: {ymin:.1f} → {ymax:.1f} m,  Z: {zmin:.1f} → {zmax:.1f} m
+
 Rules:
 - To navigate, call navigate_to(label) with the exact label from the object list.
+- To navigate to a specific coordinate, call navigate_to_position(x, y, z).
 - For multi-step routes (e.g. "go to apple then chair"), call navigate_to once per
   destination in order — the drone will complete each leg before starting the next.
+- BEFORE calling navigate_to_position, verify the coordinate is inside the planning
+  volume above. If it is outside, refuse and explain why without calling any tool.
 - If an object is not in the list, call add_detection_class(label) and inform the user.
 - If the user asks what is visible, call list_objects().
 - Keep replies concise.
@@ -219,9 +226,13 @@ def build_system_prompt(sem_map: dict, drone_pos: tuple) -> str:
         map_text = '  (none detected yet)'
 
     dx, dy, dz = drone_pos
+    xmin, xmax, ymin, ymax, zmin, zmax = PLANNING_BOUNDS
     return _SYSTEM_PROMPT.format(
         semantic_map_text=map_text,
         drone_x=dx, drone_y=dy, drone_z=dz,
+        xmin=xmin, xmax=xmax,
+        ymin=ymin, ymax=ymax,
+        zmin=zmin, zmax=zmax,
     )
 
 
@@ -363,7 +374,13 @@ def handle_navigate_to(
     ms   = (time.perf_counter() - t0) * 1000
 
     if path is None:
-        return f"No collision-free path found to '{label}' at {goal}."
+        if planner._to_grid(goal) in planner._blocked:
+            return (
+                f"Cannot reach '{label}' at {goal} — it is inside or too close to an obstacle "
+                f"(within {SAFETY_MARGIN} m safety margin). The object position in the semantic "
+                f"map may be inaccurate. Inform the user."
+            )
+        return f"No collision-free path found to '{label}' at {goal} — space may be enclosed by obstacles."
 
     short = planner.shortcut(path)
     print(f'  [planner] {len(path)} raw wpts → {len(short)} after shortcut  ({ms:.1f} ms)')
@@ -385,6 +402,65 @@ def handle_navigate_to(
 
     return (
         f"Navigating to '{label}' at {goal}. "
+        f"Path: {len(short)} waypoints. "
+        f"Visualisation saved → {png}"
+    )
+
+
+def handle_navigate_to_position(
+    x: float, y: float, z: float,
+    query_text: str,
+    current_pos: list,
+    planner: 'VoxelAStarPlanner',
+    obstacles: list,
+    sem_map: dict,
+    output_dir: str,
+) -> str:
+    goal      = (float(x), float(y), float(z))
+    drone_pos = tuple(current_pos)
+
+    import time
+    t0   = time.perf_counter()
+    path = planner.query(drone_pos, goal)
+    ms   = (time.perf_counter() - t0) * 1000
+
+    if path is None:
+        goal_grid = planner._to_grid(goal)
+        if planner._grid_bounds is not None:
+            ix0, ix1, iy0, iy1, iz0, iz1 = planner._grid_bounds
+            gx, gy, gz = goal_grid
+            if not (ix0 <= gx <= ix1 and iy0 <= gy <= iy1 and iz0 <= gz <= iz1):
+                return (
+                    f"Rejected: position {goal} is outside the planning volume "
+                    f"({PLANNING_BOUNDS}). Inform the user and do not retry."
+                )
+        if goal_grid in planner._blocked:
+            return (
+                f"Rejected: position {goal} is inside or too close to an obstacle "
+                f"(within the {SAFETY_MARGIN} m safety margin). "
+                f"Inform the user and suggest a nearby clear position."
+            )
+        return f"No collision-free path found to {goal} — the space may be completely enclosed by obstacles."
+
+    short = planner.shortcut(path)
+    print(f'  [planner] {len(path)} raw wpts → {len(short)} after shortcut  ({ms:.1f} ms)')
+
+    png = save_visualization(
+        query_text=query_text,
+        label=f'({x:.2f},{y:.2f},{z:.2f})',
+        drone_pos=drone_pos,
+        goal=goal,
+        raw_path=path,
+        short_path=short,
+        obstacles=obstacles,
+        sem_map=sem_map,
+        output_dir=output_dir,
+    )
+
+    current_pos[0], current_pos[1], current_pos[2] = goal
+
+    return (
+        f"Navigating to position {goal}. "
         f"Path: {len(short)} waypoints. "
         f"Visualisation saved → {png}"
     )
@@ -427,6 +503,11 @@ def execute_tool(
             args.get('label', ''), query_text,
             sem_map, current_pos, planner, obstacles, output_dir,
         )
+    if name == 'navigate_to_position':
+        return handle_navigate_to_position(
+            args.get('x', 0.0), args.get('y', 0.0), args.get('z', 1.0),
+            query_text, current_pos, planner, obstacles, sem_map, output_dir,
+        )
     if name == 'list_objects':
         return handle_list_objects(sem_map)
     if name == 'add_detection_class':
@@ -448,7 +529,14 @@ def run_query(
     conversation: list,
     output_dir: str,
 ) -> None:
-    """Process one user query through the full LLM + planner pipeline."""
+    """
+    Process one user query through the full LLM + planner pipeline.
+
+    Uses an agentic loop: after each tool call the result is fed back to the
+    LLM so it can issue the next tool call.  This is necessary because most
+    models only emit one tool call per response rather than all at once.
+    """
+    print(f'\nYou: {query_text}')
 
     system_prompt = build_system_prompt(sem_map, tuple(current_pos))
     messages = (
@@ -457,37 +545,60 @@ def run_query(
         + [{"role": "user", "content": query_text}]
     )
 
-    print(f'\nYou: {query_text}')
-    print('Calling LLM...')
+    MAX_ROUNDS = 12   # safety cap — prevents infinite loops
+    for _ in range(MAX_ROUNDS):
+        print('Calling LLM...')
+        try:
+            completion = llm.chat_with_tools(messages, DRONE_TOOLS)
+        except Exception as e:
+            print(f'[ERROR] LLM call failed: {e}')
+            return
 
-    try:
-        completion = llm.chat_with_tools(messages, DRONE_TOOLS)
-    except Exception as e:
-        print(f'[ERROR] LLM call failed: {e}')
-        return
+        tool_calls = llm.extract_tool_calls(completion)
+        agent_text = llm.get_text_reply(completion) or ''
 
-    tool_calls   = llm.extract_tool_calls(completion)
-    agent_text   = llm.get_text_reply(completion) or ''
+        if agent_text:
+            print(f'Agent: {agent_text}')
 
-    if agent_text:
-        print(f'Agent: {agent_text}')
+        if not tool_calls:
+            # LLM is done — record the exchange and stop looping
+            conversation.append({"role": "user",      "content": query_text})
+            conversation.append({"role": "assistant",  "content": agent_text})
+            return
 
-    for tc in tool_calls:
-        print(f'[tool] {tc["name"]}({tc["arguments"]})')
-        result = execute_tool(
-            tc['name'], tc['arguments'],
-            query_text, sem_map, current_pos, planner, obstacles, output_dir,
-        )
-        print(f'  → {result}')
+        # Build the assistant turn (with tool calls) to append to messages
+        assistant_msg = {
+            "role": "assistant",
+            "content": agent_text or None,
+            "tool_calls": [
+                {
+                    "id":   tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name":      tc["name"],
+                        "arguments": json.dumps(tc["arguments"]),
+                    },
+                }
+                for tc in tool_calls
+            ],
+        }
+        messages.append(assistant_msg)
 
-        # Append to rolling history
-        conversation.append({"role": "user",      "content": query_text})
-        conversation.append({"role": "assistant",  "content": f'{tc["name"]}({tc["arguments"]})'})
-        conversation.append({"role": "user",       "content": f'Tool result: {result}'})
+        # Execute each tool call and append its result
+        for tc in tool_calls:
+            print(f'[tool] {tc["name"]}({tc["arguments"]})')
+            result = execute_tool(
+                tc["name"], tc["arguments"],
+                query_text, sem_map, current_pos, planner, obstacles, output_dir,
+            )
+            print(f'  → {result}')
+            messages.append({
+                "role":         "tool",
+                "tool_call_id": tc["id"],
+                "content":      result,
+            })
 
-    if not tool_calls and agent_text:
-        conversation.append({"role": "user",      "content": query_text})
-        conversation.append({"role": "assistant",  "content": agent_text})
+    print('[WARN] Hit MAX_ROUNDS limit — stopping agentic loop.')
 
 
 # ===========================================================================

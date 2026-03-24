@@ -148,10 +148,16 @@ Current objects detected in the scene:
 
 Drone position: ({drone_x:.2f}, {drone_y:.2f}, {drone_z:.2f}) metres
 
+Planning volume (hard limits — reject any coordinate outside these):
+  X: {xmin:.1f} → {xmax:.1f} m,  Y: {ymin:.1f} → {ymax:.1f} m,  Z: {zmin:.1f} → {zmax:.1f} m
+
 Rules:
 - To navigate, call navigate_to(label) with the exact label from the object list.
+- To navigate to a specific coordinate, call navigate_to_position(x, y, z).
 - For multi-step routes (e.g. "go to apple then chair"), call navigate_to once per
   destination in order — the drone will complete each leg before starting the next.
+- BEFORE calling navigate_to_position, verify the coordinate is inside the planning
+  volume above. If it is outside, refuse and explain why without calling any tool.
 - If an object is not in the list, call add_detection_class(label) and then navigate_to.
 - If the user asks what is visible, call list_objects().
 - Keep replies concise.
@@ -166,8 +172,10 @@ class LLMAgentNode(Node):
         self._q   = event_queue
 
         # ---- Parameters ----
-        self.declare_parameter('goal_z_offset', 0.0)
-        self._z_offset = self.get_parameter('goal_z_offset').value
+        self.declare_parameter('goal_z_offset',   0.0)
+        self.declare_parameter('planning_bounds', [-5.0, 5.0, -5.0, 5.0, 0.0, 3.0])
+        self._z_offset       = self.get_parameter('goal_z_offset').value
+        self._planning_bounds = self.get_parameter('planning_bounds').value
 
         # ---- LLM client ----
         try:
@@ -254,41 +262,64 @@ class LLMAgentNode(Node):
         self._set_status('Calling LLM…')
 
         with self._lock:
-            sem_map  = dict(self._semantic_map)
-            pose     = self._drone_pose
+            sem_map = dict(self._semantic_map)
+            pose    = self._drone_pose
 
         system_prompt = self._build_system_prompt(sem_map, pose)
-
-        # Build messages: system + rolling history + new user message
         messages = (
             [{"role": "system", "content": system_prompt}]
-            + self._conversation[-10:]  # keep last 5 exchanges
+            + self._conversation[-10:]
             + [{"role": "user", "content": user_text}]
         )
 
-        try:
-            completion = self._llm.chat_with_tools(messages, DRONE_TOOLS)
-        except Exception as e:
-            self._gui.append(f'Agent: LLM error — {e}\n', 'error')
-            self._set_status(f'LLM error: {e}')
-            return
+        MAX_ROUNDS = 12
+        for _ in range(MAX_ROUNDS):
+            try:
+                completion = self._llm.chat_with_tools(messages, DRONE_TOOLS)
+            except Exception as e:
+                self._gui.append(f'Agent: LLM error — {e}\n', 'error')
+                self._set_status(f'LLM error: {e}')
+                return
 
-        # Handle tool calls
-        tool_calls = self._llm.extract_tool_calls(completion)
-        assistant_text = self._llm.get_text_reply(completion) or ''
+            tool_calls     = self._llm.extract_tool_calls(completion)
+            assistant_text = self._llm.get_text_reply(completion) or ''
 
-        if tool_calls:
+            if assistant_text:
+                self._gui.append(f'Agent: {assistant_text}\n', 'agent')
+
+            if not tool_calls:
+                self._conversation.append({"role": "user",      "content": user_text})
+                self._conversation.append({"role": "assistant",  "content": assistant_text})
+                break
+
+            # Append assistant turn (with tool calls) to messages
+            messages.append({
+                "role":    "assistant",
+                "content": assistant_text or None,
+                "tool_calls": [
+                    {
+                        "id":   tc["id"],
+                        "type": "function",
+                        "function": {
+                            "name":      tc["name"],
+                            "arguments": json.dumps(tc["arguments"]),
+                        },
+                    }
+                    for tc in tool_calls
+                ],
+            })
+
+            # Execute tools and append results
             for tc in tool_calls:
                 reply = self._execute_tool(tc['name'], tc['arguments'])
                 self._gui.append(f'[tool] {tc["name"]}({tc["arguments"]}) → {reply}\n', 'tool')
-                # Feed result back to conversation
-                self._conversation.append({"role": "user",      "content": user_text})
-                self._conversation.append({"role": "assistant",  "content": f'{tc["name"]}({tc["arguments"]})'})
-                self._conversation.append({"role": "user",       "content": f'Tool result: {reply}'})
-        elif assistant_text:
-            self._gui.append(f'Agent: {assistant_text}\n', 'agent')
-            self._conversation.append({"role": "user",      "content": user_text})
-            self._conversation.append({"role": "assistant",  "content": assistant_text})
+                messages.append({
+                    "role":         "tool",
+                    "tool_call_id": tc["id"],
+                    "content":      reply,
+                })
+        else:
+            self._gui.append('[WARN] Hit MAX_ROUNDS limit — stopping.\n', 'error')
 
         self._set_status('Ready.')
 
@@ -299,6 +330,10 @@ class LLMAgentNode(Node):
     def _execute_tool(self, name: str, args: Dict) -> str:
         if name == 'navigate_to':
             return self._tool_navigate_to(args.get('label', ''))
+        if name == 'navigate_to_position':
+            return self._tool_navigate_to_position(
+                args.get('x', 0.0), args.get('y', 0.0), args.get('z', 1.0)
+            )
         if name == 'list_objects':
             return self._tool_list_objects()
         if name == 'add_detection_class':
@@ -368,6 +403,16 @@ class LLMAgentNode(Node):
         self.get_logger().info(f'Motion planner reported DONE. Checking queue...')
         self._try_dispatch_next()
 
+    def _tool_navigate_to_position(self, x: float, y: float, z: float) -> str:
+        x, y, z = float(x), float(y), float(z)
+        with self._lock:
+            self._goal_queue.append(('position', x, y, z))
+        self._try_dispatch_next()
+        reply = f"Navigating to position ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        self._gui.append(f'Agent: {reply}\n', 'agent')
+        self._set_status(reply)
+        return reply
+
     def _tool_list_objects(self) -> str:
         with self._lock:
             sem_map = dict(self._semantic_map)
@@ -412,9 +457,13 @@ class LLMAgentNode(Node):
         else:
             dx = dy = dz = 0.0
 
+        b = self._planning_bounds   # [xmin, xmax, ymin, ymax, zmin, zmax]
         return SYSTEM_PROMPT_TEMPLATE.format(
             semantic_map_text=map_text,
             drone_x=dx, drone_y=dy, drone_z=dz,
+            xmin=b[0], xmax=b[1],
+            ymin=b[2], ymax=b[3],
+            zmin=b[4], zmax=b[5],
         )
 
     def _set_status(self, text: str) -> None:

@@ -105,7 +105,7 @@ Yaw is interpolated simply: all intermediate waypoints hold the drone's heading 
 |---|---|---|
 | `mavros/setpoint_position/local` | `geometry_msgs/PoseStamped` | Waypoint setpoints to PX4 |
 | `/motion_planner/path` | `nav_msgs/Path` | Full planned path for RViz |
-| `/motion_planner/status` | `std_msgs/String` | `PLANNING / EXECUTING / DONE / FAILED` |
+| `/motion_planner/status` | `std_msgs/String` | Prefix-based: `PLANNING: ...`, `EXECUTING: N waypoints`, `EXECUTING: Waypoint reached, N remaining.`, `DONE: Goal reached.`, `ERROR: ...` |
 
 ### Parameters
 
