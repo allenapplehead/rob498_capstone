@@ -54,6 +54,7 @@ install(PROGRAMS
   # LLM navigation
   main_project/llm_nav/yolo_detector.py
   main_project/llm_nav/llm_agent_node.py
+  main_project/llm_nav/fake_environment.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
