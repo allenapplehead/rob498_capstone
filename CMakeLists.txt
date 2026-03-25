@@ -45,8 +45,7 @@ install(PROGRAMS
   main_project/redirect_pose.py
   main_project/mavros.launch.py
   # Voxel map
-  main_project/voxel_map/pointcloud_to_voxelmap.py
-  main_project/voxel_map/improved_voxelmap.py
+  main_project/voxel_map/pc_to_voxel.py
   # Motion planner
   main_project/motion_planner/motion_planner.py
   main_project/motion_planner/fast_motion_planner.py
