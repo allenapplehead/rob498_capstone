@@ -78,8 +78,8 @@ class VoxelmapImproved(Node):
 
         self.declare_parameter('voxel_size',       0.1)
         self.declare_parameter('input_topic',      '/points2')
-        self.declare_parameter('min_range',        0.1)
-        self.declare_parameter('max_range',        1.0)  # sensor-frame radial cutoff (metres)
+        self.declare_parameter('min_range',        0.5)
+        self.declare_parameter('max_range',        2)  # sensor-frame radial cutoff (metres)
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
         # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
         # floor voxels near z=0 and gives a buffer against odometry Z drift.
@@ -130,11 +130,13 @@ class VoxelmapImproved(Node):
         )
 
     def _cloud_cb(self, msg: PointCloud2):
+        #print("cloud_cb")
         points = list(_iter_xyz(msg, min_range=self.min_range, max_range=self.max_range))
         with self._lock:
             self._pending_points.extend(points)
 
     def _pose_cb(self, msg: Odometry):
+        #print("pose_cb")
         with self._lock:
             if not self._pending_points:
                 return
