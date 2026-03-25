@@ -61,6 +61,7 @@ install(PROGRAMS
 install(PROGRAMS
   networking/save_synced_images.py
   networking/stream_synced_images.py
+  networking/semantic_map_bridge.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
