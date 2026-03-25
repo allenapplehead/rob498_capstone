@@ -7,7 +7,6 @@ using octomap-python.
 """
 
 import threading
-from collections import deque
 import math
 import struct
 import numpy as np
@@ -110,11 +109,8 @@ class VoxelmapImproved(Node):
         self.octree.setProbHit(self.prob_hit)
         self.octree.setProbMiss(self.prob_miss)
 
-        # Each entry: (stamp_secs: float, points: list[tuple])
-        # maxlen caps memory use if the pose topic stalls
-        self._cloud_buffer: deque = deque(maxlen=60)
+        self._pending_points = []
         self._lock = threading.Lock()
-        self._max_time_diff = 0.5  # seconds — half the ~0.77 s inter-frame period at 1.3 Hz
 
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -133,52 +129,24 @@ class VoxelmapImproved(Node):
             f'range={self.min_range:.1f}-{self.max_range:.1f}m)'
         )
 
-    @staticmethod
-    def _to_secs(stamp, node_clock) -> float:
-        """Return header stamp in seconds, falling back to node clock if stamp is unset."""
-        if stamp.sec == 0 and stamp.nanosec == 0:
-            return node_clock.now().nanoseconds * 1e-9
-        return stamp.sec + stamp.nanosec * 1e-9
-
     def _cloud_cb(self, msg: PointCloud2):
         points = list(_iter_xyz(msg, min_range=self.min_range, max_range=self.max_range))
-        stamp = self._to_secs(msg.header.stamp, self.get_clock())
         with self._lock:
-            self._cloud_buffer.append((stamp, points))
+            self._pending_points.extend(points)
 
     def _pose_cb(self, msg: Odometry):
-        pose_stamp = self._to_secs(msg.header.stamp, self.get_clock())
-
         with self._lock:
-            if not self._cloud_buffer:
+            if not self._pending_points:
                 return
-
-            # Find the cloud batch whose timestamp is closest to this pose
-            best_idx = min(
-                range(len(self._cloud_buffer)),
-                key=lambda i: abs(self._cloud_buffer[i][0] - pose_stamp)
-            )
-            best_stamp, points_to_process = self._cloud_buffer[best_idx]
-
-            # Discard if the closest match is too far in time
-            if abs(best_stamp - pose_stamp) > self._max_time_diff:
-                self.get_logger().warn(
-                    f'No cloud within {self._max_time_diff:.2f}s of pose stamp '
-                    f'(best dt={abs(best_stamp - pose_stamp):.3f}s). Skipping.',
-                    throttle_duration_sec=2.0
-                )
-                return
-
-            # Drop all clouds up to and including the matched one
-            for _ in range(best_idx + 1):
-                self._cloud_buffer.popleft()
-
+            points_to_process = self._pending_points
+            self._pending_points = []
+            
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
-
+        
         q = np.array([ori.x, ori.y, ori.z, ori.w])
         trans = np.array([pos.x, pos.y, pos.z])
-
+        
         pts = np.array(points_to_process, dtype=np.float64)
         if len(pts) == 0:
             return
