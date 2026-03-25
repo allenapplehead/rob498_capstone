@@ -42,7 +42,12 @@ class VoxelMapVisualizer(Node):
     def listener_callback(self, msg: PoseArray):
         # Add new voxels to the global dict to fuse them across time
         for p in msg.poses:
-            coords = (p.position.x, p.position.y, p.position.z)
+            # Round to 3 decimal places to ensure floating point stability for exact dictionary matching
+            coords = (
+                round(p.position.x, 3),
+                round(p.position.y, 3),
+                round(p.position.z, 3)
+            )
             # Save the probability which is packed into orientation.w
             self.voxels_dict[coords] = p.orientation.w
             
