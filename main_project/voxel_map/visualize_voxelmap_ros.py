@@ -161,14 +161,12 @@ class VoxelMapVisualizer(Node):
         ax.set_zlabel("Z (m)")
 
         if vx and vy and vz:
-            max_range = max(max(vx)-min(vx), max(vy)-min(vy), max(vz)-min(vz)) / 2.0
-            mid_x = (max(vx) + min(vx)) * 0.5
-            mid_y = (max(vy) + min(vy)) * 0.5
-            mid_z = (max(vz) + min(vz)) * 0.5
-
-            ax.set_xlim([mid_x - max_range, mid_x + max_range])
-            ax.set_ylim([mid_y - max_range, mid_y + max_range])
-            ax.set_zlim([mid_z - max_range, mid_z + max_range])
+            # Use per-axis limits with fixed padding instead of forcing a cube,
+            # which previously crushed the Z dimension in flat environments.
+            pad = 0.5  # metres of padding on each side
+            ax.set_xlim([min(vx) - pad, max(vx) + pad])
+            ax.set_ylim([min(vy) - pad, max(vy) + pad])
+            ax.set_zlim([min(vz) - pad, max(vz) + pad])
 
         out_path = pathlib.Path(__file__).parent / self.output_file
         plt.savefig(str(out_path), dpi=300)
