@@ -82,6 +82,11 @@ class VoxelmapImproved(Node):
         self.declare_parameter('max_range',        3.0)
         self.declare_parameter('min_z',            0.1)
         self.declare_parameter('max_z',            2.5)
+        
+        # Confidence Tuning Parameters
+        self.declare_parameter('prob_hit',         0.60) # Default was 0.70; lowered to 0.60 to require more consistent hits
+        self.declare_parameter('prob_miss',        0.40) # Default 0.40
+        self.declare_parameter('occupancy_thresh', 0.70) # Default was 0.50; raised to 0.70 so voxels must be very confident to be published
 
         self.voxel_size       = self.get_parameter('voxel_size').value
         input_topic           = self.get_parameter('input_topic').value
@@ -89,12 +94,17 @@ class VoxelmapImproved(Node):
         self.max_range        = self.get_parameter('max_range').value
         self.min_z            = self.get_parameter('min_z').value
         self.max_z            = self.get_parameter('max_z').value
+        self.prob_hit         = self.get_parameter('prob_hit').value
+        self.prob_miss        = self.get_parameter('prob_miss').value
+        self.occupancy_thresh = self.get_parameter('occupancy_thresh').value
 
         if self.voxel_size <= 0.0:
             self.get_logger().error('voxel_size must be positive; resetting to 0.1.')
-            self.voxel_size = 0.1
+            self.voxel_size = 0.5
 
         self.octree = octomap.OcTree(self.voxel_size)
+        self.octree.setProbHit(self.prob_hit)
+        self.octree.setProbMiss(self.prob_miss)
 
         self._pending_points = []
         self._lock = threading.Lock()
@@ -165,7 +175,7 @@ class VoxelmapImproved(Node):
         probs = []
         for leaf in self.octree.begin_leafs():
             occupancy = leaf.getOccupancy()
-            if occupancy > 0.5:
+            if occupancy > self.occupancy_thresh:
                 coord = leaf.getCoordinate()
                 stable_voxels.append((coord[0], coord[1], coord[2]))
                 probs.append(occupancy)
