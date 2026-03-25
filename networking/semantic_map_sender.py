@@ -94,7 +94,7 @@ def parse_args() -> argparse.Namespace:
                         help="Drone IP or hostname")
     parser.add_argument("--port",     type=int, default=5556,
                         help="ZMQ port")
-    parser.add_argument("--map",      default='{"apple": [1.0, 0.5, 1.2]}',
+    parser.add_argument("--map",      default='{"apple": [1.0, 0.5, 1.2], "bottle": [2.0, 0.0, 0.8]}',
                         help="JSON semantic map string")
     parser.add_argument("--interval", type=float, default=1.0,
                         help="Seconds between sends (0 = send once and exit)")
