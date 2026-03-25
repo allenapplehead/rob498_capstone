@@ -11,6 +11,7 @@ T265 camera constants are sourced from cfg/half_res.yaml (K1, T vector).
 """
 
 import zlib
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -82,7 +83,12 @@ def run_yolo_and_estimate(
     *disparity* (float32, per-pixel disparity values in pixels).
 
     Returns a list of dicts with keys:
-        label, box (x1,y1,x2,y2), cx_px, cy_px, disparity, X, Y, Z
+        label, label_class, box (x1,y1,x2,y2), cx_px, cy_px, disparity, X, Y, Z
+
+    When multiple instances of the same class are detected, their labels are
+    made unique with a numeric suffix: "bottle_0", "bottle_1", etc.
+    Single-instance classes keep the bare class name ("person").
+    The original class name is always available as det["label_class"].
     """
     results = model.predict(image, conf=conf, verbose=False)
     detections = []
@@ -109,13 +115,24 @@ def run_yolo_and_estimate(
             X, Y, Z = depth_to_3d(u, v, med_disp)
 
             detections.append({
-                "label":     label,
-                "box":       (x1, y1, x2, y2),
-                "cx_px":     u,
-                "cy_px":     v,
-                "disparity": med_disp,
+                "label":       label,   # may be updated below
+                "label_class": label,   # always the bare class name
+                "box":         (x1, y1, x2, y2),
+                "cx_px":       u,
+                "cy_px":       v,
+                "disparity":   med_disp,
                 "X": X, "Y": Y, "Z": Z,
             })
+
+    # Deduplicate: give indexed suffixes to classes with multiple instances
+    counts = Counter(d["label_class"] for d in detections)
+    seen: dict[str, int] = {}
+    for det in detections:
+        cls = det["label_class"]
+        if counts[cls] > 1:
+            idx = seen.get(cls, 0)
+            det["label"] = f"{cls}_{idx}"
+            seen[cls] = idx + 1
 
     return detections
 
@@ -124,12 +141,66 @@ def run_yolo_and_estimate(
 # Visualisation
 # ---------------------------------------------------------------------------
 
+def draw_3d_axes(
+    img: np.ndarray,
+    detections: list[dict],
+    axis_len_m: float = 0.05,
+    fx: float = FOCAL_LENGTH_X,
+) -> np.ndarray:
+    """
+    Project camera-frame XYZ axes onto *img* at each detection centre.
+
+    For each object at camera-frame position (X, Y, Z):
+      - Red   arrow : +X camera axis (right)
+      - Green arrow : +Y camera axis (down)
+      - Blue  circle: radius ∝ 1/Z so smaller = farther away
+      - White dot   : the exact pixel where depth was sampled (cx_px, cy_px)
+
+    Arrow pixel length = axis_len_m * fx / Z  →  scales naturally with depth.
+
+    Sanity-check guide:
+      - White dot should sit at the visually correct object centre.
+      - Blue circle radius should shrink as the object moves farther away.
+      - Red/green arrows should align with image horizontal/vertical.
+    """
+    out = img.copy() if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+    for det in detections:
+        cx = int(round(det["cx_px"]))
+        cy = int(round(det["cy_px"]))
+        Z  = det["Z"]
+        if Z <= 0:
+            continue
+
+        px_len = max(int(axis_len_m * fx / Z), 8)
+        origin = (cx, cy)
+
+        # +X axis (camera right) — red
+        cv2.arrowedLine(out, origin, (cx + px_len, cy), (0, 0, 220), 2,
+                        tipLength=0.35, line_type=cv2.LINE_AA)
+        # +Y axis (camera down)  — green
+        cv2.arrowedLine(out, origin, (cx, cy + px_len), (0, 180, 0), 2,
+                        tipLength=0.35, line_type=cv2.LINE_AA)
+        # Z depth — blue circle (radius shrinks with distance)
+        cv2.circle(out, origin, max(int(px_len * 0.8), 4), (220, 60, 0), 2, cv2.LINE_AA)
+
+        # White dot = sampled pixel
+        cv2.circle(out, origin, 3, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(out, origin, 3, (0, 0, 0),        1, cv2.LINE_AA)
+
+    return out
+
+
 def draw_detections(
     img: np.ndarray,
     detections: list[dict],
     color: tuple = (0, 255, 80),
+    axes: bool = True,
 ) -> np.ndarray:
-    """Return an annotated BGR copy of *img* with boxes and 3-D labels."""
+    """
+    Return an annotated BGR copy of *img* with bounding boxes, 3-D labels,
+    and (when *axes=True*) projected camera-frame axis arrows at each centre.
+    """
     out  = img.copy() if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     font = cv2.FONT_HERSHEY_SIMPLEX
     for det in detections:
@@ -141,6 +212,10 @@ def draw_detections(
         ]):
             ty = max(y1 - 10 + i * 15, 14)
             cv2.putText(out, text, (x1, ty), font, 0.45, color, 1, cv2.LINE_AA)
+
+    if axes:
+        out = draw_3d_axes(out, detections)
+
     return out
 
 
