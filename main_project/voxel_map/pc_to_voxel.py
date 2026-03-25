@@ -83,8 +83,8 @@ class VoxelmapImproved(Node):
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
         # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
         # floor voxels near z=0 and gives a buffer against odometry Z drift.
-        self.declare_parameter('min_z',            -0.1)
-        self.declare_parameter('max_z',            2.5)
+        self.declare_parameter('min_z',            0.1)
+        self.declare_parameter('max_z',            1)
         
         # Confidence Tuning Parameters
         self.declare_parameter('prob_hit',         0.60) # Default was 0.70; lowered to 0.60 to require more consistent hits
