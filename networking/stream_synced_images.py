@@ -19,6 +19,8 @@ Usage (inside Docker / ROS2 environment):
     ros2 run jinglers stream_synced_images.py --host 0.0.0.0 --port 5555
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
 
