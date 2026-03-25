@@ -78,13 +78,13 @@ class VoxelmapImproved(Node):
 
         self.declare_parameter('voxel_size',       0.1)
         self.declare_parameter('input_topic',      '/points2')
-        self.declare_parameter('min_range',        0.5)
-        self.declare_parameter('max_range',        6.0)
+        self.declare_parameter('min_range',        0.1)
+        self.declare_parameter('max_range',        1.0)  # sensor-frame radial cutoff (metres)
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
         # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
         # floor voxels near z=0 and gives a buffer against odometry Z drift.
-        self.declare_parameter('min_z',            0.1)
-        self.declare_parameter('max_z',            1)
+        self.declare_parameter('min_z',            -0.1)
+        self.declare_parameter('max_z',            2.5)
         
         # Confidence Tuning Parameters
         self.declare_parameter('prob_hit',         0.60) # Default was 0.70; lowered to 0.60 to require more consistent hits
