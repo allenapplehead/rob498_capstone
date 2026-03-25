@@ -23,6 +23,7 @@ Usage:
 import argparse
 import os
 import sys
+import time
 
 import cv2
 import msgpack
@@ -63,6 +64,7 @@ def main() -> None:
     print(f"Connected to tcp://{args.host}:{args.port}  (Ctrl-C to stop)")
 
     received = 0
+    t_last = None
     try:
         while True:
             if args.n > 0 and received >= args.n:
@@ -70,6 +72,7 @@ def main() -> None:
                 break
 
             raw = sock.recv()
+            t_now = time.monotonic()
             frame = msgpack.unpackb(raw, raw=False)
 
             sec, nanosec = frame["ts"]
@@ -77,12 +80,9 @@ def main() -> None:
             stamp_str = f"{sec}_{nanosec:09d}"
             received += 1
 
-            print(
-                f"[{received:>6}] ts={stamp_str} | "
-                f"pos=({pose['x']:+.3f}, {pose['y']:+.3f}, {pose['z']:+.3f}) | "
-                f"quat=({pose['qx']:+.3f}, {pose['qy']:+.3f}, "
-                f"{pose['qz']:+.3f}, {pose['qw']:+.3f})"
-            )
+            payload_kb = len(raw) / 1024
+            fps = 1.0 / (t_now - t_last) if t_last is not None else 0.0
+            t_last = t_now
 
             try:
                 left_img  = decode_image(frame["left"])
@@ -91,6 +91,14 @@ def main() -> None:
             except Exception as e:
                 print(f"  WARNING: image decode error: {e}", file=sys.stderr)
                 continue
+
+            print(
+                f"[{received:>6}] ts={stamp_str} | "
+                f"res={left_img.shape[1]}x{left_img.shape[0]} | "
+                f"{payload_kb:.1f} KB | "
+                f"{fps:.1f} fps | "
+                f"pos=({pose['x']:+.3f}, {pose['y']:+.3f}, {pose['z']:+.3f})"
+            )
 
             # -- Save to disk ----------------------------------------------
             if args.out:
