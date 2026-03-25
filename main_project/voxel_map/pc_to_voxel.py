@@ -114,7 +114,7 @@ class VoxelmapImproved(Node):
         # maxlen caps memory use if the pose topic stalls
         self._cloud_buffer: deque = deque(maxlen=60)
         self._lock = threading.Lock()
-        self._max_time_diff = 0.1  # seconds — discard match if stamps differ more than this
+        self._max_time_diff = 0.5  # seconds — half the ~0.77 s inter-frame period at 1.3 Hz
 
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
