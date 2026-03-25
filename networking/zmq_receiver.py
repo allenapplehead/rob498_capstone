@@ -107,7 +107,7 @@ def main() -> None:
                     stereo = cv2.cvtColor(stereo, cv2.COLOR_GRAY2BGR)
 
                 # Disparity: normalise float32 → colormap
-                disp_resized = disparity_colormap(disp_img, (w, h))
+                disp_resized = disparity_colormap(disp_img, (stereo.shape[1], stereo.shape[0]))
 
                 combined = np.vstack([stereo, disp_resized])
                 cv2.imshow("ZMQ receiver  [q to quit]", combined)
