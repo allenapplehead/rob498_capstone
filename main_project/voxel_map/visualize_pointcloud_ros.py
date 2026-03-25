@@ -152,10 +152,30 @@ class PointCloudFusionVisualizer(Node):
         trans = (pos.x, pos.y, pos.z)
         rot = (ori.x, ori.y, ori.z, ori.w)
 
-        # Transform to global frame
-        global_batch = []
-        for p in points_to_transform:
-            global_batch.append(transform_point(p, trans, rot))
+        # Transform to global frame using fast numpy vectorization
+        import numpy as np
+        
+        pts = np.array(points_to_transform, dtype=np.float64)
+        q = np.array([ori.x, ori.y, ori.z, ori.w])
+        trans_arr = np.array([pos.x, pos.y, pos.z])
+        
+        qx, qy, qz, qw = q
+        vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
+        
+        tx = 2 * (qy * vz - qz * vy)
+        ty = 2 * (qz * vx - qx * vz)
+        tz = 2 * (qx * vy - qy * vx)
+        
+        cx = qy * tz - qz * ty
+        cy = qz * tx - qx * tz
+        cz = qx * ty - qy * tx
+        
+        pts[:, 0] += qw * tx + cx + trans_arr[0]
+        pts[:, 1] += qw * ty + cy + trans_arr[1]
+        pts[:, 2] += qw * tz + cz + trans_arr[2]
+        
+        # Convert back to list of tuples to match self._all_points format
+        global_batch = [tuple(row) for row in pts]
 
         with self._lock:
             # Append but don't exceed max_points
