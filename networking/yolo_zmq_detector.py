@@ -1,41 +1,18 @@
 #!/usr/bin/env python3
 """
-networking/yolo_zmq_detector.py
-================================
-Standalone (no ROS2) laptop-side detector that:
+yolo_zmq_detector.py
+=====================
+Laptop-side pipeline: receive stereo frames over ZMQ → YOLO World 3-D
+detection → send semantic map back to the drone.
 
-  1. Receives time-synced stereo + disparity frames from stream_synced_images.py
-     over a ZMQ PULL socket.
-  2. Runs YOLO World inference on the chosen camera image.
-  3. Computes the full 3-D camera-frame position (X, Y, Z) for each detection
-     using the raw float disparity via stereo back-projection.
-  4. (Optionally) pushes a semantic map  {"label": [X, Y, Z]}  back to the
-     drone via SemanticMapSender on the return ZMQ channel.
+All detection logic lives in yolo_3d_core.py.
 
-Wire format received (msgpack, from stream_synced_images.py):
-  {
-    "ts":        [sec: int, nanosec: int],
-    "pose":      {"x","y","z","qx","qy","qz","qw"},
-    "left":      <bytes: JPEG>,
-    "right":     <bytes: JPEG>,
-    "disparity": <bytes: PNG grayscale (normalised for transport)>,
-  }
+Usage:
+    # Full pipeline:
+    python3 yolo_zmq_detector.py --host <drone_ip> --classes "person bottle" --show
 
-Camera constants match the T265 half-res rectified calibration
-(cfg/half_res.yaml).  Update them here if you use full-res images.
-
-Usage examples
---------------
-# Detect + display (no semantic map send):
-    python3 yolo_zmq_detector.py --host 192.168.1.100 --no-send --show
-
-# Full pipeline (receive → detect → send semantic map back):
-    python3 yolo_zmq_detector.py --host 192.168.1.100 \\
-        --classes "person bottle" --conf 0.15
-
-# Tune detection:
-    python3 yolo_zmq_detector.py --host 192.168.1.100 \\
-        --camera right --classes "fire extinguisher door" --conf 0.05 --show
+    # Test mode (no send-back):
+    python3 yolo_zmq_detector.py --host <drone_ip> --no-send --show
 """
 
 import argparse
@@ -47,155 +24,19 @@ import msgpack
 import numpy as np
 import zmq
 
-# SemanticMapSender lives in the same directory.
+# Core library (same directory)
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
+from yolo_3d_core import (  # noqa: E402
+    load_model,
+    run_yolo_and_estimate,
+    draw_detections,
+    disparity_colormap,
+    decode_image,
+    decode_disparity,
+)
 from semantic_map_sender import SemanticMapSender  # noqa: E402
 
-try:
-    from ultralytics import YOLOWorld
-except ImportError:
-    print("ERROR: ultralytics is not installed.  Run:  pip install ultralytics", file=sys.stderr)
-    sys.exit(1)
-
-
-# ---------------------------------------------------------------------------
-# T265 Camera Constants  (half-res rectified output: 424 × 400 px)
-# Taken from cfg/half_res.yaml  (raw values are at 848×800, halved for output)
-# ---------------------------------------------------------------------------
-FOCAL_LENGTH_X: float = 285.727813720703 / 2.0   # px
-FOCAL_LENGTH_Y: float = 285.767211914062 / 2.0   # px
-PRINCIPAL_X:    float = 414.698791503906 / 2.0   # cx
-PRINCIPAL_Y:    float = 405.671203613281 / 2.0   # cy
-BASELINE:       float = 0.064378                  # metres
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def decode_image(data: bytes) -> np.ndarray:
-    """Decode JPEG or PNG bytes to a numpy array."""
-    arr = np.frombuffer(data, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-    if img is None:
-        raise ValueError("cv2.imdecode returned None — corrupt image bytes?")
-    return img
-
-
-def decode_disparity(frame: dict) -> np.ndarray:
-    """
-    Decode the disparity from a received frame dict.
-
-    Supports two wire formats:
-      - New (stream_synced_images.py current): raw float32 bytes in
-        frame["disparity"] with shape in frame["disparity_shape"].
-      - Legacy: PNG-encoded grayscale bytes (normalized 0-255).
-    """
-    data = frame["disparity"]
-    shape = frame.get("disparity_shape")
-    if shape is not None:
-        # Raw float32 — fully metric
-        arr = np.frombuffer(data, dtype=np.float32).reshape(shape)
-        return arr.copy()  # copy to release msgpack buffer reference
-    else:
-        # Legacy PNG fallback
-        img = decode_image(data)
-        if img.ndim == 3:
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        return img.astype(np.float32)
-
-
-def depth_to_3d(
-    u: float, v: float, disparity: float,
-    fx: float = FOCAL_LENGTH_X,
-    fy: float = FOCAL_LENGTH_Y,
-    cx: float = PRINCIPAL_X,
-    cy: float = PRINCIPAL_Y,
-    baseline: float = BASELINE,
-) -> tuple[float, float, float]:
-    """Back-project pixel (u,v) + disparity to 3-D camera frame (X,Y,Z)."""
-    Z = (fx * baseline) / disparity
-    X = (u - cx) * Z / fx
-    Y = (v - cy) * Z / fy
-    return X, Y, Z
-
-
-def run_yolo_and_estimate(
-    image: np.ndarray,
-    disparity: np.ndarray,
-    model: "YOLOWorld",
-    conf: float,
-) -> list[dict]:
-    """
-    Run YOLO World on *image* and compute 3-D pose for each detection using
-    *disparity* (float32, per-pixel disparity in px or normalised units).
-
-    Returns a list of detection dicts with keys:
-        label, box, cx_px, cy_px, disparity, X, Y, Z
-    """
-    results = model.predict(image, conf=conf, verbose=False)
-    detections = []
-
-    for result in results:
-        boxes = result.boxes.xyxy.cpu().numpy()
-        clss  = result.boxes.cls.cpu().numpy()
-
-        for box, cls in zip(boxes, clss):
-            x1, y1, x2, y2 = map(int, box)
-            label = model.names[int(cls)]
-
-            # Clamp to disparity dimensions (images may differ in size)
-            h, w = disparity.shape[:2]
-            x1c, y1c = max(x1, 0), max(y1, 0)
-            x2c, y2c = min(x2, w), min(y2, h)
-
-            roi   = disparity[y1c:y2c, x1c:x2c]
-            valid = roi[roi > 0]
-
-            if valid.size == 0:
-                continue  # no depth data in this region
-
-            med_disp = float(np.median(valid))
-            u = (x1 + x2) / 2.0
-            v = (y1 + y2) / 2.0
-            X, Y, Z = depth_to_3d(u, v, med_disp)
-
-            detections.append({
-                "label":     label,
-                "box":       (x1, y1, x2, y2),
-                "cx_px":     u,
-                "cy_px":     v,
-                "disparity": med_disp,
-                "X": X, "Y": Y, "Z": Z,
-            })
-
-    return detections
-
-
-def draw_detections(img: np.ndarray, detections: list[dict]) -> np.ndarray:
-    """Return an annotated copy of *img* with bounding boxes and 3-D labels."""
-    out   = img.copy() if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    color = (0, 255, 80)
-    font  = cv2.FONT_HERSHEY_SIMPLEX
-
-    for det in detections:
-        x1, y1, x2, y2 = det["box"]
-        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-        lines = [
-            det["label"],
-            f"X={det['X']:+.2f} Y={det['Y']:+.2f} Z={det['Z']:.2f}m",
-        ]
-        for i, text in enumerate(lines):
-            ty = max(y1 - 10 + i * 15, 14)
-            cv2.putText(out, text, (x1, ty), font, 0.45, color, 1, cv2.LINE_AA)
-
-    return out
-
-
-# ---------------------------------------------------------------------------
-# Main loop
-# ---------------------------------------------------------------------------
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
@@ -230,13 +71,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     return_host = args.return_host or args.host
-    classes     = args.classes.split()
 
-    # -- YOLO model ----------------------------------------------------------
-    print(f"Loading YOLO World model: {args.model}")
-    model = YOLOWorld(args.model)
-    model.set_classes(classes)
-    print(f"Detecting classes: {classes}")
+    # -- Model ---------------------------------------------------------------
+    model = load_model(args.model, args.classes.split())
+    print(f"Detecting: {list(model.names.values())}")
 
     # -- Semantic map sender -------------------------------------------------
     sender: SemanticMapSender | None = None
@@ -258,68 +96,52 @@ def main() -> None:
                 print(f"Done — processed {received} frame(s).")
                 break
 
-            raw   = sock.recv()
-            frame = msgpack.unpackb(raw, raw=False)
-
+            frame        = msgpack.unpackb(sock.recv(), raw=False)
             sec, nanosec = frame["ts"]
             pose         = frame["pose"]
             received    += 1
 
-            # -- Decode images -----------------------------------------------
+            # Decode images
             try:
-                left_img  = decode_image(frame["left"])
+                left_img = decode_image(frame["left"])
                 right_img = decode_image(frame["right"])
                 disp_raw  = decode_disparity(frame)
             except Exception as e:
                 print(f"  WARNING: image decode error: {e}", file=sys.stderr)
                 continue
 
-            # -- Resize disparity to match camera image if needed ------------
+            # Pick camera; resize disparity if needed
             cam_img = left_img if args.camera == "left" else right_img
             if cam_img.shape[:2] != disp_raw.shape[:2]:
                 disp_raw = cv2.resize(
-                    disp_raw,
-                    (cam_img.shape[1], cam_img.shape[0]),
+                    disp_raw, (cam_img.shape[1], cam_img.shape[0]),
                     interpolation=cv2.INTER_NEAREST,
                 )
 
-            # -- YOLO + 3-D estimation ---------------------------------------
+            # Detect + estimate
             detections = run_yolo_and_estimate(cam_img, disp_raw, model, args.conf)
 
-            # -- Print results -----------------------------------------------
-            stamp = f"{sec}_{nanosec:09d}"
+            # Print
             print(
-                f"[{received:>6}] ts={stamp} | "
+                f"[{received:>6}] ts={sec}_{nanosec:09d} | "
                 f"pose=({pose['x']:+.2f},{pose['y']:+.2f},{pose['z']:+.2f}) | "
                 f"{len(detections)} detection(s)"
             )
             for det in detections:
-                print(
-                    f"         {det['label']:<20} "
-                    f"X={det['X']:+.3f}m  Y={det['Y']:+.3f}m  Z={det['Z']:.3f}m"
-                )
+                print(f"         {det['label']:<20} "
+                      f"X={det['X']:+.3f}m  Y={det['Y']:+.3f}m  Z={det['Z']:.3f}m")
 
-            # -- Send semantic map -------------------------------------------
+            # Send semantic map
             if sender is not None and detections:
-                semantic_map = {
-                    det["label"]: [det["X"], det["Y"], det["Z"]]
-                    for det in detections
-                }
-                sender.send(semantic_map)
+                sender.send({det["label"]: [det["X"], det["Y"], det["Z"]]
+                             for det in detections})
 
-            # -- Visualise ---------------------------------------------------
+            # Display
             if args.show:
                 annotated = draw_detections(cam_img, detections)
-
-                # Disparity colourmap for context
-                disp_u8 = cv2.normalize(disp_raw, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-                disp_bgr = cv2.applyColorMap(disp_u8, cv2.COLORMAP_TURBO)
-                disp_bgr = cv2.resize(disp_bgr, (annotated.shape[1], annotated.shape[0]))
-
-                combined = np.hstack([annotated, disp_bgr])
-                cv2.imshow("YOLO 3-D Detector  [q=quit]", combined)
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord("q"):
+                disp_bgr  = disparity_colormap(disp_raw, (annotated.shape[1], annotated.shape[0]))
+                cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, disp_bgr]))
+                if cv2.waitKey(1) & 0xFF == ord("q"):
                     print("User quit.")
                     break
 
