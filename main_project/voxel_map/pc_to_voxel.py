@@ -79,14 +79,17 @@ class VoxelmapImproved(Node):
         self.declare_parameter('voxel_size',       0.1)
         self.declare_parameter('input_topic',      '/points2')
         self.declare_parameter('min_range',        0.5)
-        self.declare_parameter('max_range',        3.0)
-        self.declare_parameter('min_z',            0.1)
+        self.declare_parameter('max_range',        6.0)
+        # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
+        # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
+        # floor voxels near z=0 and gives a buffer against odometry Z drift.
+        self.declare_parameter('min_z',            -0.1)
         self.declare_parameter('max_z',            2.5)
         
         # Confidence Tuning Parameters
         self.declare_parameter('prob_hit',         0.60) # Default was 0.70; lowered to 0.60 to require more consistent hits
         self.declare_parameter('prob_miss',        0.40) # Default 0.40
-        self.declare_parameter('occupancy_thresh', 0.70) # Default was 0.50; raised to 0.70 so voxels must be very confident to be published
+        self.declare_parameter('occupancy_thresh', 0.55) # Lowered from 0.70 → 0.55 so peripheral/sparser voxels are not silently dropped
 
         self.voxel_size       = self.get_parameter('voxel_size').value
         input_topic           = self.get_parameter('input_topic').value
