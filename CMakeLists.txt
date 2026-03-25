@@ -62,6 +62,8 @@ install(PROGRAMS
   networking/save_synced_images.py
   networking/stream_synced_images.py
   networking/semantic_map_bridge.py
+  networking/yolo_zmq_detector.py
+  networking/yolo_3d_standalone.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 

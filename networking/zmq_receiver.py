@@ -43,6 +43,25 @@ def decode_image(data: bytes) -> np.ndarray:
     return img
 
 
+def decode_disparity(frame: dict) -> np.ndarray:
+    """
+    Decode disparity from a frame dict.  Supports:
+      - New format: raw float32 bytes + "disparity_shape" key.
+      - Legacy:     PNG grayscale (normalised 0-255).
+    Returns float32 array.
+    """
+    data  = frame["disparity"]
+    shape = frame.get("disparity_shape")
+    if shape is not None:
+        arr = np.frombuffer(data, dtype=np.float32).reshape(shape)
+        return arr.copy()
+    arr = np.frombuffer(data, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise ValueError("cv2.imdecode returned None for disparity")
+    return img.astype(np.float32)
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -100,7 +119,7 @@ def main() -> None:
             try:
                 left_img  = decode_image(frame["left"])
                 right_img = decode_image(frame["right"])
-                disp_img  = decode_image(frame["disparity"])
+                disp_img  = decode_disparity(frame)
             except Exception as e:
                 print(f"  WARNING: image decode error: {e}", file=sys.stderr)
                 continue
@@ -114,15 +133,17 @@ def main() -> None:
 
             # -- Live display ----------------------------------------------
             if args.show:
-                # Stack left+right side-by-side; make disparity same height
+                # Stack left+right side-by-side
                 stereo = np.hstack([left_img, right_img])
-
-                h, w = stereo.shape[:2]
-                disp_resized = cv2.resize(disp_img, (w, h))
-                if disp_resized.ndim == 2:
-                    disp_resized = cv2.cvtColor(disp_resized, cv2.COLOR_GRAY2BGR)
                 if stereo.ndim == 2:
                     stereo = cv2.cvtColor(stereo, cv2.COLOR_GRAY2BGR)
+
+                # Disparity: normalise float32 → colormap
+                disp_u8  = cv2.normalize(disp_img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+                disp_bgr = cv2.applyColorMap(disp_u8, cv2.COLORMAP_TURBO)
+
+                h, w = stereo.shape[:2]
+                disp_resized = cv2.resize(disp_bgr, (w, h))
 
                 combined = np.vstack([stereo, disp_resized])
                 cv2.imshow("ZMQ receiver  [q to quit]", combined)
