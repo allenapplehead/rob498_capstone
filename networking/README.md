@@ -40,6 +40,11 @@ colcon build --packages-select jinglers
 source install/setup.bash
 ```
 
+### 0 - YOLO Demo
+```bash
+python3 yolo_3d_standalone.py --image archive/bottle/test_left.png --disparity archive/bottle/test_disparity.png --classes "person bottle" --conf 0.01
+```
+
 ### 1 · Stream images to laptop
 ```bash
 ros2 run jinglers stream_synced_images.py \
