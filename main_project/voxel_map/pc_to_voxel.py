@@ -133,14 +133,21 @@ class VoxelmapImproved(Node):
             f'range={self.min_range:.1f}-{self.max_range:.1f}m)'
         )
 
+    @staticmethod
+    def _to_secs(stamp, node_clock) -> float:
+        """Return header stamp in seconds, falling back to node clock if stamp is unset."""
+        if stamp.sec == 0 and stamp.nanosec == 0:
+            return node_clock.now().nanoseconds * 1e-9
+        return stamp.sec + stamp.nanosec * 1e-9
+
     def _cloud_cb(self, msg: PointCloud2):
         points = list(_iter_xyz(msg, min_range=self.min_range, max_range=self.max_range))
-        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        stamp = self._to_secs(msg.header.stamp, self.get_clock())
         with self._lock:
             self._cloud_buffer.append((stamp, points))
 
     def _pose_cb(self, msg: Odometry):
-        pose_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        pose_stamp = self._to_secs(msg.header.stamp, self.get_clock())
 
         with self._lock:
             if not self._cloud_buffer:
