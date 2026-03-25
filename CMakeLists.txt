@@ -12,8 +12,8 @@ find_package(rclpy REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
-find_package(mavros REQUIRED)
-find_package(mavros_extras REQUIRED)
+#find_package(mavros REQUIRED)
+#find_package(mavros_extras REQUIRED)
 
 install(PROGRAMS
   exercise2/redirect_pose.py
@@ -55,6 +55,11 @@ install(PROGRAMS
   main_project/llm_nav/yolo_detector.py
   main_project/llm_nav/llm_agent_node.py
   main_project/llm_nav/fake_environment.py
+  DESTINATION lib/${PROJECT_NAME}/
+)
+
+install(PROGRAMS
+  networking/save_synced_images.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
