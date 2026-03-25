@@ -26,6 +26,7 @@ semantic_map_bridge.py  ◄──PUSH(5556)────  SemanticMapSender
 | `semantic_map_bridge.py`  | **Drone** | Receives semantic map over ZMQ → publishes `/semantic_map` |
 | `save_synced_images.py`   | **Drone** | Debug: saves N synced image triplets to disk |
 | `yolo_zmq_detector.py`    | **Laptop** | Main pipeline: ZMQ → YOLO 3-D → semantic map send-back |
+| `yolo_3d_core.py`         | **Laptop** | Shared library: camera constants, 3-D geometry, YOLO helpers |
 | `yolo_3d_standalone.py`   | **Laptop** | Standalone test: YOLO 3-D from local image + disparity files |
 | `zmq_receiver.py`         | **Laptop** | Diagnostic: receive + display/save raw ZMQ frames |
 | `semantic_map_sender.py`  | **Laptop** | Library + CLI: push a semantic map to the drone manually |
@@ -53,7 +54,8 @@ ros2 run jinglers stream_synced_images.py \
     --right /camera/fisheye2/image_raw/rectified \
     --disparity /disparity \
     --pose /camera/odom/sample \
-    --jpeg-quality 80
+    --jpeg-quality 80 \
+    --subsample 1       # send every Nth frame (1=all, 2=every other, …)
 ```
 
 ### 2 · Receive semantic map results (return channel)
@@ -91,7 +93,9 @@ Key options:
 ```
 --host          Drone IP address
 --port          ZMQ image stream port (default 5555)
+--return-host   Host to send semantic maps to (default: same as --host)
 --return-port   Semantic map return port  (default 5556)
+--model         YOLO World weights file  (default: yolov8s-worldv2.pt)
 --camera        left or right  (default: left)
 --classes       Space-separated object classes to detect
 --conf          YOLO confidence threshold  (default: 0.1)
