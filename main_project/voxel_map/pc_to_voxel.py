@@ -108,6 +108,7 @@ class VoxelmapImproved(Node):
         self.octree = octomap.OcTree(self.voxel_size)
         self.octree.setProbHit(self.prob_hit)
         self.octree.setProbMiss(self.prob_miss)
+        self.octree.setOccupancyThres(self.occupancy_thresh)  # Bug 4 fix: sync internal threshold with publisher filter
 
         self._pending_points = []
         self._lock = threading.Lock()
@@ -174,7 +175,13 @@ class VoxelmapImproved(Node):
         if len(global_points) == 0:
             return
 
-        self.octree.insertPointCloud(global_points, trans, self.max_range, False)
+        # Bug 2 fix: pass max_range=-1 (no limit) because points are already
+        # pre-filtered by sensor-frame range in _iter_xyz. Applying max_range again
+        # in world-frame coordinates is incorrect — the sphere is centred on the
+        # sensor origin but the coordinates are now global, so distances are
+        # preserved only if the origin is at (0,0,0). Using -1 disables the
+        # octomap-side cutoff and lets the pre-filtered set drive raycasting.
+        self.octree.insertPointCloud(global_points, trans, -1.0, False)
         
         stable_voxels = []
         probs = []
