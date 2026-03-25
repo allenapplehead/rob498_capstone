@@ -10,6 +10,8 @@ Imported by:
 T265 camera constants are sourced from cfg/half_res.yaml (K1, T vector).
 """
 
+import zlib
+
 import cv2
 import numpy as np
 
@@ -177,6 +179,8 @@ def decode_disparity(frame: dict) -> np.ndarray:
     data  = frame["disparity"]
     shape = frame.get("disparity_shape")
     if shape is not None:
+        if frame.get("disparity_compressed", False):
+            data = zlib.decompress(data)
         arr = np.frombuffer(data, dtype=np.float32).reshape(shape)
         return arr.copy()
     # Legacy PNG path
