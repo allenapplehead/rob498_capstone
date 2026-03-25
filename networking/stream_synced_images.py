@@ -5,12 +5,15 @@ camera pose over ZMQ (PUSH socket) using msgpack serialisation.
 
 Wire format (msgpack dict per frame):
   {
-    "ts":        [sec: int, nanosec: int],
-    "pose":      {"x","y","z","qx","qy","qz","qw"},   # latest /camera/odom/sample
-    "left":      <bytes: JPEG>,
-    "right":     <bytes: JPEG>,
-    "disparity": <bytes: PNG grayscale>,
+    "ts":             [sec: int, nanosec: int],
+    "pose":           {"x","y","z","qx","qy","qz","qw"},  # latest /camera/odom/sample
+    "left":           <bytes: JPEG>,
+    "right":          <bytes: JPEG>,
+    "disparity":      <bytes: float32 little-endian raw array>,
+    "disparity_shape": [height: int, width: int],
   }
+
+  The raw float32 disparity preserves metric values for accurate 3-D estimation.
 
 Usage (inside Docker / ROS2 environment):
     ros2 run jinglers stream_synced_images.py --host 0.0.0.0 --port 5555
@@ -52,16 +55,10 @@ def imgmsg_to_cv2(msg: Image) -> np.ndarray:
         raise ValueError(f"Unsupported encoding: {msg.encoding}")
 
 
-def normalize_for_vis(img: np.ndarray) -> np.ndarray:
-    """Normalise a float/16-bit image to uint8 for PNG encoding."""
-    if img.dtype == np.uint8:
-        return img
-    valid = img[img > 0]
-    if valid.size == 0:
-        return np.zeros_like(img, dtype=np.uint8)
-    lo, hi = np.percentile(valid, [2, 98])
-    normed = np.clip((img.astype(np.float64) - lo) / max(hi - lo, 1e-6), 0, 1)
-    return (normed * 255).astype(np.uint8)
+def encode_disparity_raw(img: np.ndarray) -> tuple[bytes, list[int]]:
+    """Pack disparity as raw float32 bytes; return (bytes, [h, w])."""
+    arr = img.astype(np.float32)
+    return arr.tobytes(), list(arr.shape[:2])
 
 
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
@@ -163,16 +160,17 @@ class StreamSyncedImages(Node):
             return
 
         # Encode
-        left_bytes  = encode_jpeg(left_cv,  self.jpeg_quality)
-        right_bytes = encode_jpeg(right_cv, self.jpeg_quality)
-        disp_bytes  = encode_png(normalize_for_vis(disp_cv))
+        left_bytes              = encode_jpeg(left_cv,  self.jpeg_quality)
+        right_bytes             = encode_jpeg(right_cv, self.jpeg_quality)
+        disp_bytes, disp_shape  = encode_disparity_raw(disp_cv)
 
         payload = {
-            "ts":        [ts.sec, ts.nanosec],
-            "pose":      self._latest_pose.copy(),
-            "left":      left_bytes,
-            "right":     right_bytes,
-            "disparity": disp_bytes,
+            "ts":              [ts.sec, ts.nanosec],
+            "pose":            self._latest_pose.copy(),
+            "left":            left_bytes,
+            "right":           right_bytes,
+            "disparity":       disp_bytes,
+            "disparity_shape": disp_shape,
         }
 
         try:
