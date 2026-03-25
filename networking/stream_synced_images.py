@@ -94,11 +94,14 @@ class StreamSyncedImages(Node):
         zmq_port: int,
         jpeg_quality: int,
         max_sync_slop_s: float,
+        subsample: int,
     ):
         super().__init__("stream_synced_images")
 
         self.jpeg_quality = jpeg_quality
         self.frame_count = 0
+        self._subsample = subsample
+        self._sync_count = 0
 
         # Latest pose (updated independently — T265 publishes at a different rate)
         self._latest_pose: dict = {
@@ -153,6 +156,10 @@ class StreamSyncedImages(Node):
         right_msg: Image,
         disp_msg:  Image,
     ) -> None:
+        self._sync_count += 1
+        if self._sync_count % self._subsample != 0:
+            return
+
         ts = left_msg.header.stamp
 
         try:
@@ -212,6 +219,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pose",     default="/camera/odom/sample", help="Odometry pose topic")
     parser.add_argument("--jpeg-quality", type=int, default=80,     help="JPEG quality 1-100")
     parser.add_argument("--slop",     type=float, default=0.01,     help="Sync slop (seconds)")
+    parser.add_argument("--subsample", type=int, default=1,         help="Send every Nth synced frame (1=all, 2=every other, etc.)")
     return parser.parse_args()
 
 
@@ -227,6 +235,7 @@ def main() -> None:
         zmq_port=args.port,
         jpeg_quality=args.jpeg_quality,
         max_sync_slop_s=args.slop,
+        subsample=args.subsample,
     )
     try:
         rclpy.spin(node)
