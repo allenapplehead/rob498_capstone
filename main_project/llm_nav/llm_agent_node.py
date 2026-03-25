@@ -108,11 +108,11 @@ class ChatGUI:
         self._entry.grid(row=1, column=0, sticky='ew', padx=(0, 6))
         self._entry.bind('<Return>', self._on_submit)
 
-        send_btn = tk.Button(
+        self._send_btn = tk.Button(
             frame, text='Send', font=('Helvetica', 11),
             command=self._on_submit, width=8,
         )
-        send_btn.grid(row=1, column=1, sticky='e')
+        self._send_btn.grid(row=1, column=1, sticky='e')
 
     def _on_submit(self, _event=None) -> None:
         text = self._entry.get().strip()
@@ -121,6 +121,14 @@ class ChatGUI:
         self._entry.delete(0, tk.END)
         self.append(f'You: {text}\n', tag='user')
         self._q.put(('user_message', text))
+
+    def set_input_enabled(self, enabled: bool) -> None:
+        """Thread-safe enable/disable of the input row."""
+        state = 'normal' if enabled else 'disabled'
+        self._root.after(0, lambda: (
+            self._entry.configure(state=state),
+            self._send_btn.configure(state=state),
+        ))
 
     def append(self, text: str, tag: str = 'agent') -> None:
         """Thread-safe append to chat log."""
@@ -255,6 +263,13 @@ class LLMAgentNode(Node):
     # ------------------------------------------------------------------
 
     def _handle_message(self, user_text: str) -> None:
+        self._gui.set_input_enabled(False)
+        try:
+            self._handle_message_inner(user_text)
+        finally:
+            self._gui.set_input_enabled(True)
+
+    def _handle_message_inner(self, user_text: str) -> None:
         if self._llm is None:
             self._gui.append('Agent: LLM client not initialised (check OPENROUTER_API_KEY).\n', 'error')
             return
