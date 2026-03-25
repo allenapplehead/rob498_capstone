@@ -2,12 +2,9 @@
 """
 visualize_voxelmap_ros.py
 =========================
-One-shot visualizer for the voxel map produced by pc_to_voxel.py.
-
-pc_to_voxel.py publishes the FULL accumulated map on every /voxel_centres
-message, so there is no need to accumulate here. This script subscribes,
-receives the first message, generates the plots, and exits.
-
+Subscribes to `/voxel_centres` (geometry_msgs/PoseArray) continuously.
+Accumulates all voxels generated from an entire rosbag over time.
+When the user stops the script (Ctrl+C) it plots the massive combined 3D map.
 Also generates an interactive standalone HTML file if 'plotly' is installed.
 """
 import matplotlib
@@ -16,6 +13,7 @@ import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 
 import pathlib
+import sys
 
 import rclpy
 from rclpy.node import Node
@@ -27,47 +25,51 @@ class VoxelMapVisualizer(Node):
         super().__init__('voxel_map_visualizer')
         self.declare_parameter('output_file', 'rosbag_voxelmap.png')
         self.output_file = self.get_parameter('output_file').value
-        self._done = False
 
-        self.get_logger().info('Waiting for first /voxel_centres message...')
+        self.get_logger().info('Waiting for /voxel_centres messages... (Press Ctrl+C when the rosbag finishes to generate the plot!)')
+        
+        # We will accumulate all unique voxel coordinates here, mapped to their latest probability
+        self.voxels_dict = {}
 
+        # Subscribe to the output of improved_voxelmap
         self.subscription = self.create_subscription(
             PoseArray,
             '/voxel_centres',
-            self._listener_callback,
+            self.listener_callback,
             10
         )
 
-    def _listener_callback(self, msg: PoseArray):
-        if self._done:
+    def listener_callback(self, msg: PoseArray):
+        # Add new voxels to the global dict to fuse them across time
+        for p in msg.poses:
+            # Round to 3 decimal places to ensure floating point stability for exact dictionary matching
+            coords = (
+                round(p.position.x, 3),
+                round(p.position.y, 3),
+                round(p.position.z, 3)
+            )
+            # Save the probability which is packed into orientation.w
+            self.voxels_dict[coords] = p.orientation.w
+            
+        self.all_voxels = [(x, y, z, w) for (x, y, z), w in self.voxels_dict.items()]
+
+        # Log occasionally so we know it's working but don't spam the console
+        self.get_logger().info(
+            f'Reading rosbag... Accumulated {len(self.all_voxels)} unique voxels so far.',
+            throttle_duration_sec=1.5
+        )
+
+    def save_plot(self):
+        if not hasattr(self, 'all_voxels') or not self.all_voxels:
+            self.get_logger().warn('\nNo voxels were received. Skipping plot generation.')
             return
-        self._done = True
 
-        all_voxels = [
-            (round(p.position.x, 3),
-             round(p.position.y, 3),
-             round(p.position.z, 3),
-             p.orientation.w)
-            for p in msg.poses
-        ]
+        self.get_logger().info(f'\nGenerating final 3D plot with {len(self.all_voxels)} points. This might take a moment...')
 
-        self.get_logger().info(f'Received {len(all_voxels)} voxels. Generating plots...')
-        self.save_plot(all_voxels)
-
-        # Shut down after the first message — the full map is already in it.
-        raise SystemExit
-
-    def save_plot(self, all_voxels):
-        if not all_voxels:
-            self.get_logger().warn('No voxels were received. Skipping plot generation.')
-            return
-
-        self.get_logger().info(f'Generating 3D plot with {len(all_voxels)} voxels...')
-
-        vx = [v[0] for v in all_voxels]
-        vy = [v[1] for v in all_voxels]
-        vz = [v[2] for v in all_voxels]
-        vc = [v[3] for v in all_voxels]
+        vx = [v[0] for v in self.all_voxels]
+        vy = [v[1] for v in self.all_voxels]
+        vz = [v[2] for v in self.all_voxels]
+        vc = [v[3] for v in self.all_voxels]
 
         # ---------------------------------------------------------
         # 1. Plotly rendering (saves a STANDALONE INTERACTIVE HTML)
@@ -83,10 +85,10 @@ class VoxelMapVisualizer(Node):
             thresholds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
             
             for t in thresholds:
-                fx = [v[0] for v in all_voxels if v[3] >= t]
-                fy = [v[1] for v in all_voxels if v[3] >= t]
-                fz = [v[2] for v in all_voxels if v[3] >= t]
-                fc = [v[3] for v in all_voxels if v[3] >= t]
+                fx = [v[0] for v in self.all_voxels if v[3] >= t]
+                fy = [v[1] for v in self.all_voxels if v[3] >= t]
+                fz = [v[2] for v in self.all_voxels if v[3] >= t]
+                fc = [v[3] for v in self.all_voxels if v[3] >= t]
                 
                 t_trace = go.Scatter3d(
                     x=fx, y=fy, z=fz,
@@ -179,9 +181,13 @@ def main(args=None):
     node = VoxelMapVisualizer()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, SystemExit):
+    except KeyboardInterrupt:
+        node.get_logger().info('\nCtrl+C detected! Stopping data collection.')
+    except SystemExit:
         pass
     finally:
+        # Generate the single combined plot RIGHT BEFORE shutting down
+        node.save_plot()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
