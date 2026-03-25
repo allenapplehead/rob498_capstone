@@ -29,42 +29,10 @@ import msgpack
 import numpy as np
 import zmq
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def decode_image(data: bytes) -> np.ndarray:
-    """Decode JPEG or PNG bytes to a numpy array (BGR or grayscale)."""
-    arr = np.frombuffer(data, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-    if img is None:
-        raise ValueError("cv2.imdecode returned None — corrupt image bytes?")
-    return img
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from yolo_3d_core import decode_image, decode_disparity, disparity_colormap  # noqa: E402
 
 
-def decode_disparity(frame: dict) -> np.ndarray:
-    """
-    Decode disparity from a frame dict.  Supports:
-      - New format: raw float32 bytes + "disparity_shape" key.
-      - Legacy:     PNG grayscale (normalised 0-255).
-    Returns float32 array.
-    """
-    data  = frame["disparity"]
-    shape = frame.get("disparity_shape")
-    if shape is not None:
-        arr = np.frombuffer(data, dtype=np.float32).reshape(shape)
-        return arr.copy()
-    arr = np.frombuffer(data, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
-    if img is None:
-        raise ValueError("cv2.imdecode returned None for disparity")
-    return img.astype(np.float32)
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -139,11 +107,7 @@ def main() -> None:
                     stereo = cv2.cvtColor(stereo, cv2.COLOR_GRAY2BGR)
 
                 # Disparity: normalise float32 → colormap
-                disp_u8  = cv2.normalize(disp_img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-                disp_bgr = cv2.applyColorMap(disp_u8, cv2.COLORMAP_TURBO)
-
-                h, w = stereo.shape[:2]
-                disp_resized = cv2.resize(disp_bgr, (w, h))
+                disp_resized = disparity_colormap(disp_img, (w, h))
 
                 combined = np.vstack([stereo, disp_resized])
                 cv2.imshow("ZMQ receiver  [q to quit]", combined)
