@@ -174,31 +174,38 @@ class VoxelMapVisualizer(Node):
                 )
                 traces.append(traj_trace)
 
-                # Orientation cones — subsample to avoid clutter
-                step = max(1, len(self.trajectory) // 40)
-                sub = self.trajectory[::step]
-                fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], 1, 0, 0) for p in sub]
-                cone_trace = go.Cone(
-                    x=[p[0] for p in sub],
-                    y=[p[1] for p in sub],
-                    z=[p[2] for p in sub],
-                    u=[f[0] for f in fwd],
-                    v=[f[1] for f in fwd],
-                    w=[f[2] for f in fwd],
-                    colorscale='Reds',
-                    sizemode='absolute',
-                    sizeref=0.15,
-                    showscale=False,
-                    name='Camera orientation',
-                    visible=True,
-                )
-                traces.append(cone_trace)
-            
+                # Orientation mini-axes — subsample to avoid clutter
+                # Each pose gets 3 cones: X=red, Y=green, Z=blue
+                ax_step = max(1, len(self.trajectory) // 40)
+                sub = self.trajectory[::ax_step]
+                pos_x = [p[0] for p in sub]
+                pos_y = [p[1] for p in sub]
+                pos_z = [p[2] for p in sub]
+
+                for local_axis, color, axis_name in [
+                    ((1, 0, 0), 'Reds',   'X-axis (forward)'),
+                    ((0, 1, 0), 'Greens', 'Y-axis (left)'),
+                    ((0, 0, 1), 'Blues',  'Z-axis (up)'),
+                ]:
+                    rotated = [self._quat_rotate(p[3], p[4], p[5], p[6], *local_axis) for p in sub]
+                    traces.append(go.Cone(
+                        x=pos_x, y=pos_y, z=pos_z,
+                        u=[r[0] for r in rotated],
+                        v=[r[1] for r in rotated],
+                        w=[r[2] for r in rotated],
+                        colorscale=color,
+                        sizemode='absolute',
+                        sizeref=0.12,
+                        showscale=False,
+                        name=axis_name,
+                        visible=True,
+                    ))
+
             pfig = go.Figure(data=traces)
-            
+
             has_traj = bool(self.trajectory)
-            # Number of always-visible traces appended after threshold traces
-            n_fixed = 2 if has_traj else 0  # trajectory line + orientation cones
+            # Number of always-visible traces: 1 (trajectory line) + 3 (X/Y/Z axes) = 4
+            n_fixed = 4 if has_traj else 0
             steps = []
             for i, t in enumerate(thresholds):
                 vis = [False] * len(thresholds) + [True] * n_fixed
