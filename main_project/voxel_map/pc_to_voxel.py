@@ -21,6 +21,33 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import PointCloud2
 
 # ---------------------------------------------------------------------------
+# Extrinsic calibration: camera sensor frame → drone body frame
+# ---------------------------------------------------------------------------
+# Physical mounting:
+#   cam Z  →  drone −X     (camera looks forward along drone −X)
+#   cam X  →  drone +Y     (camera X is drone left)
+#   cam Y  →  drone −Z     (right-hand rule)
+#
+# Rotation matrix (cols = cam axes in drone frame):
+#   R = [ 0   0  −1 ]
+#       [ 1   0   0 ]
+#       [ 0  −1   0 ]
+# Equivalent sequence: Rx(−90°) then Rz(+90°).
+# As a quaternion [qx, qy, qz, qw]:
+_Q_CAM_TO_BODY = np.array([-0.5, -0.5, 0.5, 0.5])
+
+def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Hamilton product of two quaternions stored as [qx, qy, qz, qw]."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([
+        aw*bx + ax*bw + ay*bz - az*by,
+        aw*by - ax*bz + ay*bw + az*bx,
+        aw*bz + ax*by - ay*bx + az*bw,
+        aw*bw - ax*bx - ay*by - az*bz,
+    ])
+
+# ---------------------------------------------------------------------------
 # PointCloud2 parsing
 # ---------------------------------------------------------------------------
 
@@ -154,6 +181,11 @@ class VoxelmapImproved(Node):
 
         q = np.array([ori.x, ori.y, ori.z, ori.w])
         trans = np.array([pos.x, pos.y, pos.z])
+
+        # Compose drone quaternion with fixed camera-to-body extrinsic so that
+        # the Rodrigues rotation below maps camera-frame points directly to world.
+        # q_cam_to_world = q_drone_to_world * q_cam_to_body
+        q = _quat_mul(q, _Q_CAM_TO_BODY)
 
         pts = np.array(points_to_process, dtype=np.float64)
         if len(pts) == 0:
