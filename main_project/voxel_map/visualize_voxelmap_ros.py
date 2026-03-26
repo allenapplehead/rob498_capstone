@@ -90,7 +90,21 @@ class VoxelMapVisualizer(Node):
 
     def _pose_cb(self, msg: Odometry):
         pos = msg.pose.pose.position
-        self.trajectory.append((pos.x, pos.y, pos.z))
+        ori = msg.pose.pose.orientation
+        # Store full pose: (x, y, z, qx, qy, qz, qw)
+        self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
+
+    @staticmethod
+    def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
+        """Rotate vector (vx,vy,vz) by quaternion (qx,qy,qz,qw)."""
+        tx = 2 * (qy * vz - qz * vy)
+        ty = 2 * (qz * vx - qx * vz)
+        tz = 2 * (qx * vy - qy * vx)
+        return (
+            vx + qw * tx + qy * tz - qz * ty,
+            vy + qw * ty + qz * tx - qx * tz,
+            vz + qw * tz + qx * ty - qy * tx,
+        )
 
     def save_plot(self):
         if not hasattr(self, 'all_voxels') or not self.all_voxels:
@@ -140,7 +154,7 @@ class VoxelMapVisualizer(Node):
                 )
                 traces.append(t_trace)
 
-            # Camera trajectory trace — always visible regardless of slider
+            # Camera trajectory + orientation — always visible regardless of slider
             if self.trajectory:
                 tx = [p[0] for p in self.trajectory]
                 ty = [p[1] for p in self.trajectory]
@@ -156,23 +170,39 @@ class VoxelMapVisualizer(Node):
                         showscale=False,
                     ),
                     name='Camera trajectory',
-                    # Keep visible across all slider positions by appending
-                    # after the threshold traces so slider args only touch
-                    # the first len(thresholds) entries.
                     visible=True,
                 )
                 traces.append(traj_trace)
+
+                # Orientation cones — subsample to avoid clutter
+                step = max(1, len(self.trajectory) // 40)
+                sub = self.trajectory[::step]
+                fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], 1, 0, 0) for p in sub]
+                cone_trace = go.Cone(
+                    x=[p[0] for p in sub],
+                    y=[p[1] for p in sub],
+                    z=[p[2] for p in sub],
+                    u=[f[0] for f in fwd],
+                    v=[f[1] for f in fwd],
+                    w=[f[2] for f in fwd],
+                    colorscale='Reds',
+                    sizemode='absolute',
+                    sizeref=0.15,
+                    showscale=False,
+                    name='Camera orientation',
+                    visible=True,
+                )
+                traces.append(cone_trace)
             
             pfig = go.Figure(data=traces)
             
             has_traj = bool(self.trajectory)
+            # Number of always-visible traces appended after threshold traces
+            n_fixed = 2 if has_traj else 0  # trajectory line + orientation cones
             steps = []
             for i, t in enumerate(thresholds):
-                # Visibility list: one entry per threshold trace + one for trajectory
-                vis = [False] * len(thresholds)
+                vis = [False] * len(thresholds) + [True] * n_fixed
                 vis[i] = True
-                if has_traj:
-                    vis.append(True)  # trajectory always visible
                 step = dict(
                     method="update",
                     args=[{"visible": vis}],
@@ -216,13 +246,13 @@ class VoxelMapVisualizer(Node):
         sc = ax.scatter(vx, vy, vz, c=vc, cmap='jet', vmin=0.0, vmax=1.0, marker='s', s=40, alpha=0.6)
         plt.colorbar(sc, ax=ax, label='Occupancy Probability')
 
-        # Overlay camera trajectory
+        # Overlay camera trajectory + orientation arrows
         if self.trajectory:
             tx = [p[0] for p in self.trajectory]
             ty = [p[1] for p in self.trajectory]
             tz = [p[2] for p in self.trajectory]
             n = len(self.trajectory)
-            # Colour the trajectory from blue (start) → red (end)
+            # Colour the trajectory from start (dark) → end (bright)
             colours = plt.cm.plasma([i / max(n - 1, 1) for i in range(n)])
             for i in range(n - 1):
                 ax.plot(
@@ -233,8 +263,18 @@ class VoxelMapVisualizer(Node):
                     linewidth=1.5,
                     alpha=0.9,
                 )
-            ax.scatter(tx[0], ty[0], tz[0], color='lime',   s=60, zorder=5, label='Start')
+            ax.scatter(tx[0], ty[0], tz[0], color='lime', s=60, zorder=5, label='Start')
             ax.scatter(tx[-1], ty[-1], tz[-1], color='red', s=60, zorder=5, label='End')
+
+            # Forward-direction quivers, subsampled to avoid clutter
+            qstep = max(1, n // 30)
+            sub = self.trajectory[::qstep]
+            fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], 1, 0, 0) for p in sub]
+            ax.quiver(
+                [p[0] for p in sub], [p[1] for p in sub], [p[2] for p in sub],
+                [f[0] for f in fwd], [f[1] for f in fwd], [f[2] for f in fwd],
+                length=0.15, normalize=True, color='cyan', alpha=0.7, label='Orientation'
+            )
             ax.legend(loc='upper left', fontsize=8)
 
         ax.set_title("Combined Voxel Map + Camera Trajectory (Entire Rosbag)")
