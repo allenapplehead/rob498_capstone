@@ -169,6 +169,9 @@ Rules:
 - If an object is not in the list, call add_detection_class(label) and then navigate_to.
 - If the user asks what is visible, call list_objects().
 - Keep replies concise.
+- IMPORTANT: navigate_to and navigate_to_position only DISPATCH the goal — the drone
+  has NOT arrived yet when the tool returns. Never say the drone has arrived or reached
+  the destination. Only say the goal was sent and the drone is on its way.
 """
 
 
@@ -267,7 +270,12 @@ class LLMAgentNode(Node):
         try:
             self._handle_message_inner(user_text)
         finally:
-            self._gui.set_input_enabled(True)
+            # Keep input locked if the drone is still navigating —
+            # _status_cb will re-enable it when DONE is received.
+            with self._lock:
+                nav_active = self._nav_active
+            if not nav_active:
+                self._gui.set_input_enabled(True)
 
     def _handle_message_inner(self, user_text: str) -> None:
         if self._llm is None:
@@ -380,7 +388,7 @@ class LLMAgentNode(Node):
         self._try_dispatch_next()
 
         if queue_len == 1 and not self._nav_active:
-            reply = f"Navigating to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
+            reply = f"Goal dispatched — drone en route to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m. Arrival will be confirmed when the motion planner reports DONE."
         else:
             reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m (position {queue_len} in route)."
         self._gui.append(f'Agent: {reply}\n', 'agent')
@@ -409,6 +417,7 @@ class LLMAgentNode(Node):
     def _status_cb(self, msg: String) -> None:
         """Listen to the motion planner status and dispatch the next queued goal on completion."""
         if not msg.data.startswith('DONE'):
+            self._gui.append(f'[status] {msg.data}\n', 'tool')
             return
         with self._lock:
             if not self._nav_active:
@@ -416,14 +425,20 @@ class LLMAgentNode(Node):
             self._nav_active   = False
             self._current_goal = None
         self.get_logger().info(f'Motion planner reported DONE. Checking queue...')
+        self._gui.append('Agent: Goal reached.\n', 'agent')
         self._try_dispatch_next()
+        # Re-enable input only if no more goals are being dispatched
+        with self._lock:
+            still_navigating = self._nav_active
+        if not still_navigating:
+            self._gui.set_input_enabled(True)
 
     def _tool_navigate_to_position(self, x: float, y: float, z: float) -> str:
         x, y, z = float(x), float(y), float(z)
         with self._lock:
             self._goal_queue.append(('position', x, y, z))
         self._try_dispatch_next()
-        reply = f"Navigating to position ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        reply = f"Goal dispatched — drone en route to ({x:.2f}, {y:.2f}, {z:.2f}) m. Arrival will be confirmed when the motion planner reports DONE."
         self._gui.append(f'Agent: {reply}\n', 'agent')
         self._set_status(reply)
         return reply

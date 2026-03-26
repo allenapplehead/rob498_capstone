@@ -66,6 +66,7 @@ Run the full pipeline
 
 import json
 import math
+import threading
 
 import rclpy
 from rclpy.node import Node
@@ -156,13 +157,21 @@ class FakeEnvironmentNode(Node):
         self.declare_parameter('drone_z',           1.0)
         self.declare_parameter('obstacles_enabled', True)
         self.declare_parameter('voxel_size',        0.1)
+        self.declare_parameter('drone_speed',       1.0)   # m/s simulated flight speed
 
-        sem_json  = self.get_parameter('semantic_map').value
-        self._dx  = self.get_parameter('drone_x').value
-        self._dy  = self.get_parameter('drone_y').value
-        self._dz  = self.get_parameter('drone_z').value
-        obs_on    = self.get_parameter('obstacles_enabled').value
-        vs        = self.get_parameter('voxel_size').value
+        sem_json       = self.get_parameter('semantic_map').value
+        self._dx       = self.get_parameter('drone_x').value
+        self._dy       = self.get_parameter('drone_y').value
+        self._dz       = self.get_parameter('drone_z').value
+        obs_on         = self.get_parameter('obstacles_enabled').value
+        vs             = self.get_parameter('voxel_size').value
+        self._speed    = self.get_parameter('drone_speed').value
+
+        # Simulated setpoint (where the motion planner wants us to go)
+        self._sp_x     = self._dx
+        self._sp_y     = self._dy
+        self._sp_z     = self._dz
+        self._lock     = threading.Lock()
 
         # Parse + validate semantic map
         try:
@@ -197,6 +206,11 @@ class FakeEnvironmentNode(Node):
         self._pub_pose   = self.create_publisher(PoseStamped, 'mavros/local_position/pose', sensor)
         self._pub_voxels = self.create_publisher(PoseArray,   '/voxel_centres',             reliable)
 
+        # ---- Subscribers ----
+        # Follow the motion planner's setpoints to simulate the drone flying
+        self.create_subscription(PoseStamped, 'mavros/setpoint_position/local',
+                                 self._setpoint_cb, sensor)
+
         # ---- Timers ----
         # Pose at 20 Hz (matches real MAVROS rate)
         self.create_timer(0.05,  self._publish_pose)
@@ -207,6 +221,7 @@ class FakeEnvironmentNode(Node):
         # Log startup summary
         self.get_logger().info('FakeEnvironmentNode started.')
         self.get_logger().info(f'  Drone position : ({self._dx:.2f}, {self._dy:.2f}, {self._dz:.2f}) m')
+        self.get_logger().info(f'  Drone speed    : {self._speed:.1f} m/s (simulated)')
         self.get_logger().info(f'  Objects        : {list(sem_map.keys())}')
         self.get_logger().info(f'  Obstacles      : {"enabled (" + str(len(self._obstacle_voxels)) + " voxels)" if obs_on else "disabled"}')
 
@@ -214,7 +229,33 @@ class FakeEnvironmentNode(Node):
     # Timer callbacks
     # ------------------------------------------------------------------
 
+    def _setpoint_cb(self, msg: PoseStamped) -> None:
+        """Track the motion planner's current setpoint."""
+        with self._lock:
+            self._sp_x = msg.pose.position.x
+            self._sp_y = msg.pose.position.y
+            self._sp_z = msg.pose.position.z
+
     def _publish_pose(self) -> None:
+        """Move the simulated drone toward the current setpoint at drone_speed m/s."""
+        dt = 0.05  # matches 20 Hz timer
+        with self._lock:
+            tx, ty, tz = self._sp_x, self._sp_y, self._sp_z
+
+        dx = tx - self._dx
+        dy = ty - self._dy
+        dz = tz - self._dz
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        step = self._speed * dt
+
+        if dist > step:
+            scale = step / dist
+            self._dx += dx * scale
+            self._dy += dy * scale
+            self._dz += dz * scale
+        else:
+            self._dx, self._dy, self._dz = tx, ty, tz
+
         msg = PoseStamped()
         msg.header.stamp    = self.get_clock().now().to_msg()
         msg.header.frame_id = 'map'
