@@ -220,28 +220,6 @@ class PointCloudFusionVisualizer(Node):
         except ImportError:
             self.get_logger().warn('Plotly not installed, skipping HTML export.')
 
-        # 2. Static Matplotlib PNG
-        fig = plt.figure(figsize=(12, 10))
-        ax = fig.add_subplot(111, projection='3d')
-        ax.scatter(px, py, pz, c=pz, cmap='viridis', s=1, alpha=0.5)
-        ax.set_title("Fused Raw Pointcloud Map")
-        ax.set_xlabel("X (m)")
-        ax.set_ylabel("Y (m)")
-        ax.set_zlabel("Z (m)")
-
-        if px and py and pz:
-            max_range = max(max(px)-min(px), max(py)-min(py), max(pz)-min(pz)) / 2.0
-            mid_x = (max(px) + min(px)) * 0.5
-            mid_y = (max(py) + min(py)) * 0.5
-            mid_z = (max(pz) + min(pz)) * 0.5
-            ax.set_xlim([mid_x - max_range, mid_x + max_range])
-            ax.set_ylim([mid_y - max_range, mid_y + max_range])
-            ax.set_zlim([mid_z - max_range, mid_z + max_range])
-
-        out_path = pathlib.Path(__file__).parent / self.output_file
-        plt.savefig(str(out_path), dpi=200)
-        self.get_logger().info(f'[OK] Saved static PNG to {out_path.name}')
-
 
 def main(args=None):
     rclpy.init(args=args)
