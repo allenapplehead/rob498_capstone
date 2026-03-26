@@ -315,6 +315,13 @@ class LLMAgentNode(Node):
                 self._gui.append(f'Agent: {assistant_text}\n', 'agent')
 
             if not tool_calls:
+                # Warn if the model described navigation without calling a tool
+                lowered = (assistant_text or '').lower()
+                if any(w in lowered for w in ('navigating to', 'flying to', 'on its way', 'en route')):
+                    self._gui.append(
+                        '[WARN] Model described navigation without calling a tool — drone did NOT move.\n',
+                        'error',
+                    )
                 self._conversation.append({"role": "user",      "content": user_text})
                 self._conversation.append({"role": "assistant",  "content": assistant_text})
                 break
