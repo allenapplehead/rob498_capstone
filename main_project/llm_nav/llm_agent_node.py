@@ -79,7 +79,7 @@ class ChatGUI:
     def __init__(self, event_queue: queue.Queue):
         self._q = event_queue
         self._root = tk.Tk()
-        self._root.title('LLM Drone Agent')
+        self._root.title('Jingler Bot — LLM Drone Agent')
         self._root.resizable(True, True)
         self._build()
 
