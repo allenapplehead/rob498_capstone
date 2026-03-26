@@ -64,17 +64,21 @@ class VoxelMapVisualizer(Node):
         )
 
     def listener_callback(self, msg: PoseArray):
-        # Add new voxels to the global dict to fuse them across time
+        # Each message from pc_to_voxel is a complete map snapshot — just
+        # replace the dict wholesale. Merging across messages was redundant
+        # and caused a stale-voxel bug: voxels whose occupancy dropped below
+        # the threshold (removed from the OcTree) would linger here forever.
+        self.voxels_dict = {}
         for p in msg.poses:
-            # Round to 3 decimal places to ensure floating point stability for exact dictionary matching
+            # Round to 3 decimal places for floating-point-stable dict keys
             coords = (
                 round(p.position.x, 3),
                 round(p.position.y, 3),
                 round(p.position.z, 3)
             )
-            # Save the probability which is packed into orientation.w
+            # Probability is packed into orientation.w by pc_to_voxel
             self.voxels_dict[coords] = p.orientation.w
-            
+
         self.all_voxels = [(x, y, z, w) for (x, y, z), w in self.voxels_dict.items()]
 
         # Log occasionally so we know it's working but don't spam the console
