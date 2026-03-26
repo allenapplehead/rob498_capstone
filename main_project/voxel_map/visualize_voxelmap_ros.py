@@ -4,7 +4,8 @@ visualize_voxelmap_ros.py
 =========================
 Subscribes to `/voxel_centres` (geometry_msgs/PoseArray) continuously.
 Accumulates all voxels generated from an entire rosbag over time.
-When the user stops the script (Ctrl+C) it plots the massive combined 3D map.
+When the user stops the script (Ctrl+C) it plots the massive combined 3D map
+together with the camera trajectory from /camera/pose/sample.
 Also generates an interactive standalone HTML file if 'plotly' is installed.
 """
 import matplotlib
@@ -17,7 +18,9 @@ import sys
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseArray
+from nav_msgs.msg import Odometry
 
 
 class VoxelMapVisualizer(Node):
@@ -26,10 +29,23 @@ class VoxelMapVisualizer(Node):
         self.declare_parameter('output_file', 'rosbag_voxelmap.png')
         self.output_file = self.get_parameter('output_file').value
 
-        self.get_logger().info('Waiting for /voxel_centres messages... (Press Ctrl+C when the rosbag finishes to generate the plot!)')
-        
-        # We will accumulate all unique voxel coordinates here, mapped to their latest probability
+        self.get_logger().info(
+            'Waiting for /voxel_centres and /camera/pose/sample messages... '
+            '(Press Ctrl+C when the rosbag finishes to generate the plot!)'
+        )
+
+        # Accumulated unique voxel coordinates → latest occupancy probability
         self.voxels_dict = {}
+
+        # Ordered list of camera positions [(x, y, z), ...] for trajectory overlay
+        self.trajectory = []
+
+        # Use BEST_EFFORT to match the publisher's QoS profile
+        qos_sensor = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+        )
 
         # Subscribe to the output of improved_voxelmap
         self.subscription = self.create_subscription(
@@ -37,6 +53,14 @@ class VoxelMapVisualizer(Node):
             '/voxel_centres',
             self.listener_callback,
             10
+        )
+
+        # Subscribe to camera odometry to record the flight trajectory
+        self.create_subscription(
+            Odometry,
+            '/camera/pose/sample',
+            self._pose_cb,
+            qos_sensor,
         )
 
     def listener_callback(self, msg: PoseArray):
@@ -55,9 +79,14 @@ class VoxelMapVisualizer(Node):
 
         # Log occasionally so we know it's working but don't spam the console
         self.get_logger().info(
-            f'Reading rosbag... Accumulated {len(self.all_voxels)} unique voxels so far.',
+            f'Reading rosbag... Accumulated {len(self.all_voxels)} unique voxels, '
+            f'{len(self.trajectory)} trajectory poses so far.',
             throttle_duration_sec=1.5
         )
+
+    def _pose_cb(self, msg: Odometry):
+        pos = msg.pose.pose.position
+        self.trajectory.append((pos.x, pos.y, pos.z))
 
     def save_plot(self):
         if not hasattr(self, 'all_voxels') or not self.all_voxels:
@@ -76,29 +105,29 @@ class VoxelMapVisualizer(Node):
         # ---------------------------------------------------------
         out_html = self.output_file.replace('.png', '.html')
         out_path_html = pathlib.Path(__file__).parent / out_html
-        
+
         try:
             import plotly.graph_objects as go
             self.get_logger().info('Plotly detected! Generating standalone interactive HTML...')
-            
+
             traces = []
             thresholds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
-            
+
             for t in thresholds:
                 fx = [v[0] for v in self.all_voxels if v[3] >= t]
                 fy = [v[1] for v in self.all_voxels if v[3] >= t]
                 fz = [v[2] for v in self.all_voxels if v[3] >= t]
                 fc = [v[3] for v in self.all_voxels if v[3] >= t]
-                
+
                 t_trace = go.Scatter3d(
                     x=fx, y=fy, z=fz,
                     mode='markers',
                     marker=dict(
-                        size=4, 
-                        color=fc, 
+                        size=4,
+                        color=fc,
                         colorscale='Jet',
                         cmin=0.0, cmax=1.0,
-                        symbol='square', 
+                        symbol='square',
                         opacity=0.6,
                         colorbar=dict(title='Probability')
                     ),
@@ -106,17 +135,45 @@ class VoxelMapVisualizer(Node):
                     visible=(t == 0.0)
                 )
                 traces.append(t_trace)
+
+            # Camera trajectory trace — always visible regardless of slider
+            if self.trajectory:
+                tx = [p[0] for p in self.trajectory]
+                ty = [p[1] for p in self.trajectory]
+                tz = [p[2] for p in self.trajectory]
+                traj_trace = go.Scatter3d(
+                    x=tx, y=ty, z=tz,
+                    mode='lines+markers',
+                    line=dict(color='white', width=3),
+                    marker=dict(
+                        size=3,
+                        color=list(range(len(self.trajectory))),
+                        colorscale='Plasma',
+                        showscale=False,
+                    ),
+                    name='Camera trajectory',
+                    # Keep visible across all slider positions by appending
+                    # after the threshold traces so slider args only touch
+                    # the first len(thresholds) entries.
+                    visible=True,
+                )
+                traces.append(traj_trace)
             
             pfig = go.Figure(data=traces)
             
+            has_traj = bool(self.trajectory)
             steps = []
             for i, t in enumerate(thresholds):
+                # Visibility list: one entry per threshold trace + one for trajectory
+                vis = [False] * len(thresholds)
+                vis[i] = True
+                if has_traj:
+                    vis.append(True)  # trajectory always visible
                 step = dict(
                     method="update",
-                    args=[{"visible": [False] * len(thresholds)}],
+                    args=[{"visible": vis}],
                     label=f"{t:.1f}"
                 )
-                step["args"][0]["visible"][i] = True
                 steps.append(step)
 
             sliders = [dict(
@@ -155,7 +212,28 @@ class VoxelMapVisualizer(Node):
         sc = ax.scatter(vx, vy, vz, c=vc, cmap='jet', vmin=0.0, vmax=1.0, marker='s', s=40, alpha=0.6)
         plt.colorbar(sc, ax=ax, label='Occupancy Probability')
 
-        ax.set_title("Combined Voxel Map (Entire Rosbag)")
+        # Overlay camera trajectory
+        if self.trajectory:
+            tx = [p[0] for p in self.trajectory]
+            ty = [p[1] for p in self.trajectory]
+            tz = [p[2] for p in self.trajectory]
+            n = len(self.trajectory)
+            # Colour the trajectory from blue (start) → red (end)
+            colours = plt.cm.plasma([i / max(n - 1, 1) for i in range(n)])
+            for i in range(n - 1):
+                ax.plot(
+                    [tx[i], tx[i + 1]],
+                    [ty[i], ty[i + 1]],
+                    [tz[i], tz[i + 1]],
+                    color=colours[i],
+                    linewidth=1.5,
+                    alpha=0.9,
+                )
+            ax.scatter(tx[0], ty[0], tz[0], color='lime',   s=60, zorder=5, label='Start')
+            ax.scatter(tx[-1], ty[-1], tz[-1], color='red', s=60, zorder=5, label='End')
+            ax.legend(loc='upper left', fontsize=8)
+
+        ax.set_title("Combined Voxel Map + Camera Trajectory (Entire Rosbag)")
         ax.set_xlabel("X (m)")
         ax.set_ylabel("Y (m)")
         ax.set_zlabel("Z (m)")
