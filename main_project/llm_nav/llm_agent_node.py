@@ -148,7 +148,7 @@ class ChatGUI:
 # ===========================================================================
 
 SYSTEM_PROMPT_TEMPLATE = """\
-You are an autonomous drone assistant.  You control a real flying drone.
+You are an autonomous drone assistant, called Jingler Bot.  You control a real flying drone.
 
 CRITICAL: You MUST call a tool to take any action. Saying "Navigating to X" or
 "I will fly to X" without calling navigate_to or navigate_to_position does nothing —
