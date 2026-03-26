@@ -149,7 +149,11 @@ class ChatGUI:
 
 SYSTEM_PROMPT_TEMPLATE = """\
 You are an autonomous drone assistant.  You control a real flying drone.
-Always call the appropriate tool — do not just describe what you would do.
+
+CRITICAL: You MUST call a tool to take any action. Saying "Navigating to X" or
+"I will fly to X" without calling navigate_to or navigate_to_position does nothing —
+the drone will NOT move. Never describe an action without calling the tool for it.
+
 
 Current objects detected in the scene:
 {semantic_map_text}
