@@ -176,6 +176,10 @@ Rules:
 - IMPORTANT: navigate_to and navigate_to_position only DISPATCH the goal — the drone
   has NOT arrived yet when the tool returns. Never say the drone has arrived or reached
   the destination. Only say the goal was sent and the drone is on its way.
+
+AGAIN, SUPER CRITICAL: You MUST call a tool to take any action. Saying "Navigating to X" or
+"I will fly to X" without calling navigate_to or navigate_to_position does nothing —
+the drone will NOT move. Never describe an action without calling the tool for it.
 """
 
 
