@@ -137,43 +137,58 @@ class VoxelmapImproved(Node):
             self._pending_points.extend(points)
 
     def _pose_cb(self, msg: Odometry):
-        #print("pose_cb")
+        try:
+            self._pose_cb_impl(msg)
+        except Exception as e:
+            self.get_logger().error(f'Exception in _pose_cb: {e}', throttle_duration_sec=1.0)
+
+    def _pose_cb_impl(self, msg: Odometry):
         with self._lock:
             if not self._pending_points:
                 return
             points_to_process = self._pending_points
             self._pending_points = []
-            
+
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
-        
+
         q = np.array([ori.x, ori.y, ori.z, ori.w])
         trans = np.array([pos.x, pos.y, pos.z])
-        
+
         pts = np.array(points_to_process, dtype=np.float64)
         if len(pts) == 0:
             return
-            
+
         qx, qy, qz, qw = q
         vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
-        
+
         tx = 2 * (qy * vz - qz * vy)
         ty = 2 * (qz * vx - qx * vz)
         tz = 2 * (qx * vy - qy * vx)
-        
+
         cx = qy * tz - qz * ty
         cy = qz * tx - qx * tz
         cz = qx * ty - qy * tx
-        
+
         pts[:, 0] += qw * tx + cx + trans[0]
         pts[:, 1] += qw * ty + cy + trans[1]
         pts[:, 2] += qw * tz + cz + trans[2]
 
         valid_z = (pts[:, 2] >= self.min_z) & (pts[:, 2] <= self.max_z)
         global_points = pts[valid_z]
-        
+
         if len(global_points) == 0:
+            self.get_logger().warn(
+                f'All {len(pts)} points filtered by Z range [{self.min_z}, {self.max_z}]. '
+                f'Drone Z = {trans[2]:.2f}m. Check min_z/max_z params.',
+                throttle_duration_sec=2.0,
+            )
             return
+
+        # Ensure C-contiguous memory layout — boolean-indexed numpy arrays are
+        # non-contiguous views, which can silently fail inside octomap's C extension.
+        global_points = np.ascontiguousarray(global_points)
+        trans = np.ascontiguousarray(trans)
 
         # Bug 2 fix: pass max_range=-1 (no limit) because points are already
         # pre-filtered by sensor-frame range in _iter_xyz. Applying max_range again
@@ -182,7 +197,7 @@ class VoxelmapImproved(Node):
         # preserved only if the origin is at (0,0,0). Using -1 disables the
         # octomap-side cutoff and lets the pre-filtered set drive raycasting.
         self.octree.insertPointCloud(global_points, trans, -1.0, False)
-        
+
         stable_voxels = []
         probs = []
         for leaf in self.octree.begin_leafs():
