@@ -183,9 +183,9 @@ class VoxelMapVisualizer(Node):
                 pos_z = [p[2] for p in sub]
 
                 for local_axis, color, axis_name in [
-                    ((1, 0, 0), 'Reds',   'X-axis (forward)'),
-                    ((0, 1, 0), 'Greens', 'Y-axis (left)'),
-                    ((0, 0, 1), 'Blues',  'Z-axis (up)'),
+                    ((-1, 0, 0), 'Reds',   '-X-axis (forward)'),
+                    ((0, 1, 0),  'Greens', 'Y-axis (left)'),
+                    ((0, 0, 1),  'Blues',  'Z-axis (up)'),
                 ]:
                     rotated = [self._quat_rotate(p[3], p[4], p[5], p[6], *local_axis) for p in sub]
                     traces.append(go.Cone(
@@ -276,7 +276,7 @@ class VoxelMapVisualizer(Node):
             # Forward-direction quivers, subsampled to avoid clutter
             qstep = max(1, n // 30)
             sub = self.trajectory[::qstep]
-            fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], 1, 0, 0) for p in sub]
+            fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], -1, 0, 0) for p in sub]
             ax.quiver(
                 [p[0] for p in sub], [p[1] for p in sub], [p[2] for p in sub],
                 [f[0] for f in fwd], [f[1] for f in fwd], [f[2] for f in fwd],
