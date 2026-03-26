@@ -40,7 +40,7 @@ class LLMClient:
     """
 
     # nvidia/nemotron-3-super-120b-a12b:free is good
-    def __init__(self, model: str = "nvidia/nemotron-3-super-120b-a12b:free"):
+    def __init__(self, model: str = "google/gemini-2.0-flash-001"):
         load_dotenv()
         api_key = os.getenv("OPENROUTER_API_KEY")
         if not api_key:
