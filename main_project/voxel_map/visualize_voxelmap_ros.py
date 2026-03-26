@@ -28,6 +28,8 @@ class VoxelMapVisualizer(Node):
         super().__init__('voxel_map_visualizer')
         self.declare_parameter('output_file', 'rosbag_voxelmap.png')
         self.output_file = self.get_parameter('output_file').value
+        self.declare_parameter('voxel_size', 0.1)
+        self.voxel_size = self.get_parameter('voxel_size').value
 
         self.get_logger().info(
             'Waiting for /voxel_centres and /camera/pose/sample messages... '
@@ -108,8 +110,8 @@ class VoxelMapVisualizer(Node):
 
     # Extrinsic: camera sensor frame → drone body frame.
     # cam Z → drone −X, cam X → drone +Y, cam Y → drone −Z (right-hand)
-    # q = Rx(−90°) then Rz(+90°), stored as (qx, qy, qz, qw)
-    _Q_CAM_TO_BODY = (-0.5, -0.5, 0.5, 0.5)
+    # q = Rx(−90°) then Rz(−90°), stored as (qx, qy, qz, qw)
+    _Q_CAM_TO_BODY = (-0.5, 0.5, -0.5, 0.5)
 
     @staticmethod
     def _quat_mul(a, b):
@@ -127,6 +129,43 @@ class VoxelMapVisualizer(Node):
         """Return the camera-to-world quaternion for trajectory pose p=(x,y,z,qx,qy,qz,qw)."""
         q_drone = (p[3], p[4], p[5], p[6])
         return self._quat_mul(q_drone, self._Q_CAM_TO_BODY)
+
+    @staticmethod
+    def _build_voxel_mesh(voxels, vs):
+        """
+        Build a single Mesh3d geometry from a list of voxel tuples (x,y,z,prob).
+        Each voxel is rendered as an axis-aligned cube of side length `vs`.
+        Returns (x, y, z, i, j, k, intensity) lists for go.Mesh3d.
+        """
+        h = vs / 2.0
+        # 8 corner offsets (local coords relative to voxel centre)
+        offsets = [
+            (-h, -h, -h), (+h, -h, -h), (+h, +h, -h), (-h, +h, -h),  # bottom ring
+            (-h, -h, +h), (+h, -h, +h), (+h, +h, +h), (-h, +h, +h),  # top ring
+        ]
+        # 12 triangles covering all 6 faces
+        local_tri = [
+            (0, 1, 2), (0, 2, 3),  # bottom  (-Z)
+            (4, 7, 6), (4, 6, 5),  # top     (+Z)
+            (0, 5, 1), (0, 4, 5),  # front   (-Y)
+            (2, 6, 7), (2, 7, 3),  # back    (+Y)
+            (0, 3, 7), (0, 7, 4),  # left    (-X)
+            (1, 5, 6), (1, 6, 2),  # right   (+X)
+        ]
+        ax, ay, az, ai, aj, ak, aint = [], [], [], [], [], [], []
+        for v in voxels:
+            cx, cy, cz, prob = v[0], v[1], v[2], v[3]
+            base = len(ax)
+            for ox, oy, oz in offsets:
+                ax.append(cx + ox)
+                ay.append(cy + oy)
+                az.append(cz + oz)
+                aint.append(prob)
+            for fi, fj, fk in local_tri:
+                ai.append(base + fi)
+                aj.append(base + fj)
+                ak.append(base + fk)
+        return ax, ay, az, ai, aj, ak, aint
 
     def save_plot(self):
         if not hasattr(self, 'all_voxels') or not self.all_voxels:
@@ -154,25 +193,25 @@ class VoxelMapVisualizer(Node):
             thresholds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 
             for t in thresholds:
-                fx = [v[0] for v in self.all_voxels if v[3] >= t]
-                fy = [v[1] for v in self.all_voxels if v[3] >= t]
-                fz = [v[2] for v in self.all_voxels if v[3] >= t]
-                fc = [v[3] for v in self.all_voxels if v[3] >= t]
+                filtered = [v for v in self.all_voxels if v[3] >= t]
+                if filtered:
+                    mx, my, mz, mi, mj, mk, mint = self._build_voxel_mesh(filtered, self.voxel_size)
+                else:
+                    mx, my, mz, mi, mj, mk, mint = [], [], [], [], [], [], []
 
-                t_trace = go.Scatter3d(
-                    x=fx, y=fy, z=fz,
-                    mode='markers',
-                    marker=dict(
-                        size=4,
-                        color=fc,
-                        colorscale='Jet',
-                        cmin=0.0, cmax=1.0,
-                        symbol='square',
-                        opacity=0.6,
-                        colorbar=dict(title='Probability')
-                    ),
+                t_trace = go.Mesh3d(
+                    x=mx, y=my, z=mz,
+                    i=mi, j=mj, k=mk,
+                    intensity=mint,
+                    colorscale='Jet',
+                    cmin=0.0, cmax=1.0,
+                    showscale=(t == 0.0),
+                    colorbar=dict(title='Probability') if t == 0.0 else None,
                     name=f'P >= {t:.1f}',
-                    visible=(t == 0.0)
+                    visible=(t == 0.0),
+                    opacity=0.8,
+                    flatshading=True,
+                    lighting=dict(ambient=0.5, diffuse=0.8, specular=0.1),
                 )
                 traces.append(t_trace)
 

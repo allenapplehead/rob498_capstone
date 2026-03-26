@@ -32,9 +32,9 @@ from sensor_msgs.msg import PointCloud2
 #   R = [ 0   0  −1 ]
 #       [ 1   0   0 ]
 #       [ 0  −1   0 ]
-# Equivalent sequence: Rx(−90°) then Rz(+90°).
+# Equivalent sequence: Rx(−90°) then Rz(−90°).
 # As a quaternion [qx, qy, qz, qw]:
-_Q_CAM_TO_BODY = np.array([-0.5, -0.5, 0.5, 0.5])
+_Q_CAM_TO_BODY = np.array([-0.5, 0.5, -0.5, 0.5])
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Hamilton product of two quaternions stored as [qx, qy, qz, qw]."""
