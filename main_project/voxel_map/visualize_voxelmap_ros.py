@@ -106,6 +106,28 @@ class VoxelMapVisualizer(Node):
             vz + qw * tz + qx * ty - qy * tx,
         )
 
+    # Extrinsic: camera sensor frame → drone body frame.
+    # cam Z → drone −X, cam X → drone +Y, cam Y → drone −Z (right-hand)
+    # q = Rx(−90°) then Rz(+90°), stored as (qx, qy, qz, qw)
+    _Q_CAM_TO_BODY = (-0.5, -0.5, 0.5, 0.5)
+
+    @staticmethod
+    def _quat_mul(a, b):
+        """Hamilton product of two quaternions (qx,qy,qz,qw)."""
+        ax, ay, az, aw = a
+        bx, by, bz, bw = b
+        return (
+            aw*bx + ax*bw + ay*bz - az*by,
+            aw*by - ax*bz + ay*bw + az*bx,
+            aw*bz + ax*by - ay*bx + az*bw,
+            aw*bw - ax*bx - ay*by - az*bz,
+        )
+
+    def _cam_to_world_q(self, p):
+        """Return the camera-to-world quaternion for trajectory pose p=(x,y,z,qx,qy,qz,qw)."""
+        q_drone = (p[3], p[4], p[5], p[6])
+        return self._quat_mul(q_drone, self._Q_CAM_TO_BODY)
+
     def save_plot(self):
         if not hasattr(self, 'all_voxels') or not self.all_voxels:
             self.get_logger().warn('\nNo voxels were received. Skipping plot generation.')
@@ -187,7 +209,7 @@ class VoxelMapVisualizer(Node):
                     ((0, 1, 0),  'Greens', 'Y-axis (left)'),
                     ((0, 0, 1),  'Blues',  'Z-axis (up)'),
                 ]:
-                    rotated = [self._quat_rotate(p[3], p[4], p[5], p[6], *local_axis) for p in sub]
+                    rotated = [self._quat_rotate(*self._cam_to_world_q(p), *local_axis) for p in sub]
                     traces.append(go.Cone(
                         x=pos_x, y=pos_y, z=pos_z,
                         u=[r[0] for r in rotated],
@@ -276,7 +298,7 @@ class VoxelMapVisualizer(Node):
             # Forward-direction quivers, subsampled to avoid clutter
             qstep = max(1, n // 30)
             sub = self.trajectory[::qstep]
-            fwd = [self._quat_rotate(p[3], p[4], p[5], p[6], -1, 0, 0) for p in sub]
+            fwd = [self._quat_rotate(*self._cam_to_world_q(p), -1, 0, 0) for p in sub]
             ax.quiver(
                 [p[0] for p in sub], [p[1] for p in sub], [p[2] for p in sub],
                 [f[0] for f in fwd], [f[1] for f in fwd], [f[2] for f in fwd],
