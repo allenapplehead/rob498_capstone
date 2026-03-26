@@ -28,12 +28,6 @@ from sensor_msgs.msg import PointCloud2
 #   cam X  →  drone +Y     (camera X is drone left)
 #   cam Y  →  drone −Z     (right-hand rule)
 #
-# Rotation matrix (cols = cam axes in drone frame):
-#   R = [ 0   0  −1 ]
-#       [ 1   0   0 ]
-#       [ 0  −1   0 ]
-# Equivalent sequence: Rx(−90°) then Rz(−90°).
-# As a quaternion [qx, qy, qz, qw]:
 _Q_CAM_TO_BODY = np.array([-0.5, 0.5, -0.5, 0.5])
 
 def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -104,7 +98,8 @@ class VoxelmapImproved(Node):
         super().__init__('voxelmap_improved')
 
         self.declare_parameter('voxel_size',       0.1)
-        self.declare_parameter('input_topic',      '/points2')
+        #self.declare_parameter('input_topic',      '/points2')
+        self.declare_parameter('input_topic',      '/stereo/points')
         self.declare_parameter('min_range',        0.5)
         self.declare_parameter('max_range',        2)  # sensor-frame radial cutoff (metres)
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
@@ -115,7 +110,7 @@ class VoxelmapImproved(Node):
         
         # Confidence Tuning Parameters
         self.declare_parameter('prob_hit',         0.60) # Default was 0.70; lowered to 0.60 to require more consistent hits
-        self.declare_parameter('prob_miss',        0.40) # Default 0.40
+        self.declare_parameter('prob_miss',        0.45) # Default 0.40
         self.declare_parameter('occupancy_thresh', 0.55) # Lowered from 0.70 → 0.55 so peripheral/sparser voxels are not silently dropped
 
         self.voxel_size       = self.get_parameter('voxel_size').value
