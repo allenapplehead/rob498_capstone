@@ -158,7 +158,7 @@ class PointCloudFusionVisualizer(Node):
     def _cloud_cb(self, msg: PointCloud2):
         points = list(_iter_xyz(msg, stride=self.stride, max_range=self.max_range))
         with self._lock:
-            self._pending_points.extend(points)
+            self._pending_points = points  # replace, not extend — avoids mixing points from different poses
 
     @staticmethod
     def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
