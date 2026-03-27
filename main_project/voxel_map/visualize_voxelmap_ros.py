@@ -209,7 +209,7 @@ class VoxelMapVisualizer(Node):
                     colorbar=dict(title='Probability') if t == 0.0 else None,
                     name=f'P >= {t:.1f}',
                     visible=(t == 0.0),
-                    opacity=0.8,
+                    opacity=1.0,
                     flatshading=True,
                     lighting=dict(ambient=0.5, diffuse=0.8, specular=0.1),
                 )
