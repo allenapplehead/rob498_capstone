@@ -118,9 +118,12 @@ class StreamSyncedImages(Node):
         self._sock.bind(f"tcp://{zmq_host}:{zmq_port}")
         self.get_logger().info(f"ZMQ PUSH socket bound to tcp://{zmq_host}:{zmq_port}")
 
-        # Pose subscriber (independent rate — just keep latest)
-        # Using 10 (RELIABLE) since rosbag play defaults to RELIABLE. 
+        # Subscribe to pose topic with ALL possible QoS profiles 
+        # (ROS 2 quietly drops messages if the subscriber QoS is less reliable than the publisher, or mismatched durability)
+        from rclpy.qos import qos_profile_sensor_data, qos_profile_system_default
         self.create_subscription(Odometry, pose_topic, self._pose_cb, 10)
+        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_sensor_data)
+        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_system_default)
 
         # Image subscribers + approx-time sync
         self._sub_left  = message_filters.Subscriber(self, Image, left_topic)
@@ -146,7 +149,7 @@ class StreamSyncedImages(Node):
 
     def _pose_cb(self, msg: Odometry) -> None:
         if not self._received_first_pose:
-            self.get_logger().info(f"SUCCESS: Received first Odometry pose message on {msg.header.frame_id}!")
+            print(f">>>> SUCCESS: Received first Odometry pose message on {msg.header.frame_id}! <<<<", flush=True)
             self._received_first_pose = True
 
         p = msg.pose.pose.position
