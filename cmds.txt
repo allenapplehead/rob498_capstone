@@ -1,0 +1,29 @@
+ros2 launch jinglers mavros.launch.py
+ros2 launch jinglers mavros.launch.py gcs_url:=udp://@10.42.0.108:1455
+
+ros2 launch realsense2_camera rs_launch.py
+ros2 run jinglers redirect_pose.py
+ros2 run jinglers comm_node.py
+
+# launch t265 raw images, disparity map, and point cloud
+ros2 launch t265_depth t265_depth.launch.py   param_file_path:=$(ros2 pkg prefix t265_depth)/share/t265_depth/cfg/half_res.yaml
+
+# test zmq img from drone to kevins laptop
+# on laptop
+python3 semantic_map_sender.py --host 192.168.191.99 --port 5556 --interval 1.0
+# on drone:
+ros2 run jinglers semantic_map_bridge.py
+ros2 topic echo /semantic_map
+
+# test zmq semantic map from kevins laptop to drone
+# on laptop:
+python3 networking/zmq_receiver.py --host 192.168.191.99 --port 5555 --show
+# on drone:
+ros2 run jinglers stream_synced_images.py --host 0.0.0.0 --port 5555 --left /camera/fisheye1/image_raw/rectified --right /camera/fisheye2/image_raw/rectified --disparity /disparity --pose /camera/odom/sample
+
+# test the llm agent without real voxel map or semantic map
+# on drone:
+ros2 run jinglers fake_environment.py
+ros2 run jinglers fast_motion_planner.py --ros-args -p safety_margin:=0.2 -p voxel_size:=0.1 -p planning_bounds:="[-0.5, 4.0, -0.5, 4.0, 0.0, 2.5]"
+# on mobaxterm or any other ssh client with X server, on drone:
+ros2 run jinglers llm_agent_node.py --ros-args -p planning_bounds:="[-0.5, 4.0, -0.5, 4.0, 0.0, 2.5]"
