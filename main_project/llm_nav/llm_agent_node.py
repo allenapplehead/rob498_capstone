@@ -98,10 +98,11 @@ class ChatGUI:
             width=55, height=22, font=('Helvetica', 11),
         )
         self._log.grid(row=0, column=0, columnspan=2, sticky='nsew', pady=(0, 6))
-        self._log.tag_config('user',  foreground='#1a73e8', font=('Helvetica', 11, 'bold'))
-        self._log.tag_config('agent', foreground='#202124')
-        self._log.tag_config('tool',  foreground='#7b4f9e', font=('Helvetica', 10, 'italic'))
-        self._log.tag_config('error', foreground='#c5221f')
+        self._log.tag_config('user',   foreground='#1a73e8', font=('Helvetica', 11, 'bold'))
+        self._log.tag_config('agent',  foreground='#202124')
+        self._log.tag_config('tool',   foreground='#7b4f9e', font=('Helvetica', 10, 'italic'))
+        self._log.tag_config('status', foreground='#888888', font=('Helvetica', 9, 'italic'))
+        self._log.tag_config('error',  foreground='#c5221f')
 
         # Input row
         self._entry = tk.Entry(frame, font=('Helvetica', 11))
@@ -166,8 +167,9 @@ Planning volume (hard limits — reject any coordinate outside these):
 Rules:
 - To navigate, call navigate_to(label) with the exact label from the object list.
 - To navigate to a specific coordinate, call navigate_to_position(x, y, z).
-- For multi-step routes (e.g. "go to apple then chair"), call navigate_to once per
-  destination in order — the drone will complete each leg before starting the next.
+- For multi-step routes (e.g. "go to apple then chair"), call navigate_to for EVERY
+  destination in a SINGLE response — do not pause between them. The queue handles
+  sequencing; each leg starts automatically when the previous one finishes.
 - BEFORE calling navigate_to_position, verify the coordinate is inside the planning
   volume above. If it is outside, refuse and explain why without calling any tool.
 - If an object is not in the list, call add_detection_class(label) and then navigate_to.
@@ -304,6 +306,10 @@ class LLMAgentNode(Node):
             + [{"role": "user", "content": user_text}]
         )
 
+        NAV_KEYWORDS = ('navigating to', 'flying to', 'on its way', 'en route', 'moving to')
+        NAV_TOOLS    = ('navigate_to', 'navigate_to_position')
+        nav_tool_called = False   # did a nav tool fire at any point this message?
+
         MAX_ROUNDS = 12
         for _ in range(MAX_ROUNDS):
             try:
@@ -316,20 +322,41 @@ class LLMAgentNode(Node):
             tool_calls     = self._llm.extract_tool_calls(completion)
             assistant_text = self._llm.get_text_reply(completion) or ''
 
-            if assistant_text:
-                self._gui.append(f'Agent: {assistant_text}\n', 'agent')
-
             if not tool_calls:
-                # Warn if the model described navigation without calling a tool
-                lowered = (assistant_text or '').lower()
-                if any(w in lowered for w in ('navigating to', 'flying to', 'on its way', 'en route')):
+                lowered = assistant_text.lower()
+                is_nav_text = any(w in lowered for w in NAV_KEYWORDS)
+
+                if is_nav_text and not nav_tool_called:
+                    # Model described navigation without ever calling a tool — correct it
                     self._gui.append(
-                        '[WARN] Model described navigation without calling a tool — drone did NOT move.\n',
+                        '[WARN] Model described navigation without calling a tool — retrying...\n',
                         'error',
                     )
+                    messages.append({"role": "assistant", "content": assistant_text})
+                    messages.append({"role": "user", "content":
+                        "ERROR: you described navigation in text but did not call a tool. "
+                        "The drone did NOT move. You MUST call navigate_to or "
+                        "navigate_to_position RIGHT NOW to actually move the drone."})
+                    continue  # retry this round
+
+                # Either no nav intent, or nav tools already ran — show text and finish
+                if assistant_text and not (is_nav_text and nav_tool_called):
+                    self._gui.append(f'Agent: {assistant_text}\n', 'agent')
+
                 self._conversation.append({"role": "user",      "content": user_text})
                 self._conversation.append({"role": "assistant",  "content": assistant_text})
+                self._gui.append('\n', 'agent')
                 break
+
+            # Track whether a nav tool fired this round
+            if any(tc['name'] in NAV_TOOLS for tc in tool_calls):
+                nav_tool_called = True
+
+            # Show any non-nav assistant text that accompanied the tool calls
+            if assistant_text:
+                lowered = assistant_text.lower()
+                if not any(w in lowered for w in NAV_KEYWORDS):
+                    self._gui.append(f'Agent: {assistant_text}\n', 'agent')
 
             # Append assistant turn (with tool calls) to messages
             messages.append({
@@ -400,16 +427,16 @@ class LLMAgentNode(Node):
         z = float(entry[2]) + self._z_offset
 
         with self._lock:
+            already_busy = self._nav_active or bool(self._goal_queue)
             self._goal_queue.append((label, x, y, z))
-            queue_len = len(self._goal_queue)
+            leg_number = len(self._goal_queue) + (1 if self._nav_active else 0)
 
         self._try_dispatch_next()
 
-        if queue_len == 1 and not self._nav_active:
-            reply = f"Goal dispatched — drone en route to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m. Arrival will be confirmed when the motion planner reports DONE."
+        if not already_busy:
+            reply = f"Dispatched leg 1 — flying to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
         else:
-            reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m (position {queue_len} in route)."
-        self._gui.append(f'Agent: {reply}\n', 'agent')
+            reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m as leg {leg_number}."
         self._set_status(reply)
         return reply
 
@@ -435,7 +462,9 @@ class LLMAgentNode(Node):
     def _status_cb(self, msg: String) -> None:
         """Listen to the motion planner status and dispatch the next queued goal on completion."""
         if not msg.data.startswith('DONE'):
-            self._gui.append(f'[status] {msg.data}\n', 'tool')
+            # Suppress per-waypoint chatter; show planning info and first executing line only
+            if 'Waypoint reached' not in msg.data:
+                self._gui.append(f'  [{msg.data}]\n', 'status')
             return
         with self._lock:
             if not self._nav_active:
@@ -454,10 +483,14 @@ class LLMAgentNode(Node):
     def _tool_navigate_to_position(self, x: float, y: float, z: float) -> str:
         x, y, z = float(x), float(y), float(z)
         with self._lock:
+            already_busy = self._nav_active or bool(self._goal_queue)
             self._goal_queue.append(('position', x, y, z))
+            leg_number = len(self._goal_queue) + (1 if self._nav_active else 0)
         self._try_dispatch_next()
-        reply = f"Goal dispatched — drone en route to ({x:.2f}, {y:.2f}, {z:.2f}) m. Arrival will be confirmed when the motion planner reports DONE."
-        self._gui.append(f'Agent: {reply}\n', 'agent')
+        if not already_busy:
+            reply = f"Dispatched leg 1 — flying to ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        else:
+            reply = f"Queued ({x:.2f}, {y:.2f}, {z:.2f}) m as leg {leg_number}."
         self._set_status(reply)
         return reply
 
