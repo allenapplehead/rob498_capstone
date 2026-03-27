@@ -311,9 +311,12 @@ class LLMAgentNode(Node):
         nav_tool_called = False   # did a nav tool fire at any point this message?
 
         MAX_ROUNDS = 12
-        for _ in range(MAX_ROUNDS):
+        for round_idx in range(MAX_ROUNDS):
+            # Force a tool call on the first round so the model can't skip straight to text.
+            # After that, "auto" lets it decide when to stop.
+            tool_choice = "required" if round_idx == 0 else "auto"
             try:
-                completion = self._llm.chat_with_tools(messages, DRONE_TOOLS)
+                completion = self._llm.chat_with_tools(messages, DRONE_TOOLS, tool_choice)
             except Exception as e:
                 self._gui.append(f'Agent: LLM error — {e}\n', 'error')
                 self._set_status(f'LLM error: {e}')
