@@ -6,7 +6,7 @@ camera pose over ZMQ (PUSH socket) using msgpack serialisation.
 Wire format (msgpack dict per frame):
   {
     "ts":                   [sec: int, nanosec: int],
-    "pose":                 {"x","y","z","qx","qy","qz","qw"},  # latest /camera/odom/sample
+    "pose":                 {"x","y","z","qx","qy","qz","qw"},  # latest /camera/pose/sample
     "left":                 <bytes: JPEG>,
     "right":                <bytes: JPEG>,
     "disparity":            <bytes: zlib-compressed float32 little-endian array>,
@@ -117,8 +117,8 @@ class StreamSyncedImages(Node):
         self._sock.bind(f"tcp://{zmq_host}:{zmq_port}")
         self.get_logger().info(f"ZMQ PUSH socket bound to tcp://{zmq_host}:{zmq_port}")
 
-        # Pose subscriber (independent rate — just keep latest)
-        self.create_subscription(Odometry, pose_topic, self._pose_cb, 10)
+        from rclpy.qos import qos_profile_sensor_data
+        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_sensor_data)
 
         # Image subscribers + approx-time sync
         self._sub_left  = message_filters.Subscriber(self, Image, left_topic)
@@ -216,7 +216,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--left",     default="/camera/fisheye1/image_raw/rectified")
     parser.add_argument("--right",    default="/camera/fisheye2/image_raw/rectified")
     parser.add_argument("--disparity",default="/disparity")
-    parser.add_argument("--pose",     default="/camera/odom/sample", help="Odometry pose topic")
+    parser.add_argument("--pose",     default="/camera/pose/sample", help="Odometry pose topic")
     parser.add_argument("--jpeg-quality", type=int, default=80,     help="JPEG quality 1-100")
     parser.add_argument("--slop",     type=float, default=0.01,     help="Sync slop (seconds)")
     parser.add_argument("--subsample", type=int, default=1,         help="Send every Nth synced frame (1=all, 2=every other, etc.)")
