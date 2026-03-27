@@ -62,6 +62,9 @@ if _here not in sys.path:
 
 from agent_utils import LLMClient, DRONE_TOOLS  # noqa: E402
 
+NAV_KEYWORDS = ('navigating to', 'flying to', 'on its way', 'en route', 'moving to')
+NAV_TOOLS    = ('navigate_to', 'navigate_to_position')
+
 
 # ===========================================================================
 # Tkinter GUI
@@ -213,9 +216,8 @@ class LLMAgentNode(Node):
         self._conversation: List[Dict] = []   # rolling message history
 
         # ---- Goal queue (multi-step navigation) ----
-        self._goal_queue:    List[tuple] = []   # list of (label, x, y, z)
-        self._current_goal:  Optional[tuple] = None  # (x, y, z) currently active
-        self._nav_active:    bool = False
+        self._goal_queue: List[tuple] = []   # list of (label, x, y, z)
+        self._nav_active: bool = False
 
         # ---- QoS ----
         sensor_qos = QoSProfile(
@@ -306,8 +308,6 @@ class LLMAgentNode(Node):
             + [{"role": "user", "content": user_text}]
         )
 
-        NAV_KEYWORDS = ('navigating to', 'flying to', 'on its way', 'en route', 'moving to')
-        NAV_TOOLS    = ('navigate_to', 'navigate_to_position')
         nav_tool_called = False   # did a nav tool fire at any point this message?
 
         MAX_ROUNDS = 12
@@ -411,6 +411,20 @@ class LLMAgentNode(Node):
             return self._tool_add_class(args.get('label', ''))
         return f'Unknown tool: {name}'
 
+    def _enqueue_goal(self, label: str, x: float, y: float, z: float) -> str:
+        """Add (label, x, y, z) to the goal queue, dispatch if idle, return status string."""
+        with self._lock:
+            already_busy = self._nav_active or bool(self._goal_queue)
+            self._goal_queue.append((label, x, y, z))
+            leg_number = len(self._goal_queue) + (1 if self._nav_active else 0)
+        self._try_dispatch_next()
+        if not already_busy:
+            reply = f"Dispatched leg 1 — flying to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
+        else:
+            reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m as leg {leg_number}."
+        self._set_status(reply)
+        return reply
+
     def _tool_navigate_to(self, label: str) -> str:
         with self._lock:
             sem_map = dict(self._semantic_map)
@@ -420,28 +434,11 @@ class LLMAgentNode(Node):
                 f"'{label}' is not in the semantic map. "
                 "Call add_detection_class(label) to start looking for it."
             )
-
         entry = sem_map[label]
         if entry is None or not isinstance(entry, list) or len(entry) < 3 or entry[2] is None:
             return f"'{label}' detected but 3-D position unknown (no depth data yet)."
 
-        x = float(entry[0])
-        y = float(entry[1])
-        z = float(entry[2]) + self._z_offset
-
-        with self._lock:
-            already_busy = self._nav_active or bool(self._goal_queue)
-            self._goal_queue.append((label, x, y, z))
-            leg_number = len(self._goal_queue) + (1 if self._nav_active else 0)
-
-        self._try_dispatch_next()
-
-        if not already_busy:
-            reply = f"Dispatched leg 1 — flying to '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m."
-        else:
-            reply = f"Queued '{label}' at ({x:.2f}, {y:.2f}, {z:.2f}) m as leg {leg_number}."
-        self._set_status(reply)
-        return reply
+        return self._enqueue_goal(label, float(entry[0]), float(entry[1]), float(entry[2]) + self._z_offset)
 
     def _try_dispatch_next(self) -> None:
         """Send the next queued goal if the drone is not currently navigating."""
@@ -449,8 +446,7 @@ class LLMAgentNode(Node):
             if self._nav_active or not self._goal_queue:
                 return
             label, x, y, z = self._goal_queue.pop(0)
-            self._current_goal = (x, y, z)
-            self._nav_active   = True
+            self._nav_active = True
 
         goal = PoseStamped()
         goal.header.stamp    = self.get_clock().now().to_msg()
@@ -472,8 +468,7 @@ class LLMAgentNode(Node):
         with self._lock:
             if not self._nav_active:
                 return
-            self._nav_active   = False
-            self._current_goal = None
+            self._nav_active = False
         self.get_logger().info(f'Motion planner reported DONE. Checking queue...')
         self._gui.append('Agent: Goal reached.\n', 'agent')
         self._try_dispatch_next()
@@ -484,18 +479,7 @@ class LLMAgentNode(Node):
             self._gui.set_input_enabled(True)
 
     def _tool_navigate_to_position(self, x: float, y: float, z: float) -> str:
-        x, y, z = float(x), float(y), float(z)
-        with self._lock:
-            already_busy = self._nav_active or bool(self._goal_queue)
-            self._goal_queue.append(('position', x, y, z))
-            leg_number = len(self._goal_queue) + (1 if self._nav_active else 0)
-        self._try_dispatch_next()
-        if not already_busy:
-            reply = f"Dispatched leg 1 — flying to ({x:.2f}, {y:.2f}, {z:.2f}) m."
-        else:
-            reply = f"Queued ({x:.2f}, {y:.2f}, {z:.2f}) m as leg {leg_number}."
-        self._set_status(reply)
-        return reply
+        return self._enqueue_goal('position', float(x), float(y), float(z))
 
     def _tool_get_drone_position(self) -> str:
         with self._lock:
@@ -505,18 +489,23 @@ class LLMAgentNode(Node):
         p = pose.pose.position
         return f'Drone is currently at ({p.x:.2f}, {p.y:.2f}, {p.z:.2f}) m.'
 
+    def _format_map(self, sem_map: Dict, prefix: str = '  ') -> str:
+        if not sem_map:
+            return f'{prefix}(none detected yet)'
+        lines = []
+        for label, xyz in sem_map.items():
+            if xyz and len(xyz) >= 3 and xyz[2] is not None:
+                lines.append(f'{prefix}{label}: ({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m')
+            else:
+                lines.append(f'{prefix}{label}: position unknown (no depth)')
+        return '\n'.join(lines)
+
     def _tool_list_objects(self) -> str:
         with self._lock:
             sem_map = dict(self._semantic_map)
         if not sem_map:
             return 'No objects detected yet.'
-        lines = []
-        for label, xyz in sem_map.items():
-            if xyz and len(xyz) >= 3 and xyz[2] is not None:
-                lines.append(f'  {label}: ({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m')
-            else:
-                lines.append(f'  {label}: position unknown (no depth)')
-        return 'Objects in scene:\n' + '\n'.join(lines)
+        return 'Objects in scene:\n' + self._format_map(sem_map)
 
     def _tool_add_class(self, label: str) -> str:
         with self._lock:
@@ -531,16 +520,7 @@ class LLMAgentNode(Node):
     # ------------------------------------------------------------------
 
     def _build_system_prompt(self, sem_map: Dict, pose: Optional[PoseStamped]) -> str:
-        if sem_map:
-            lines = []
-            for label, xyz in sem_map.items():
-                if xyz and len(xyz) >= 3 and xyz[2] is not None:
-                    lines.append(f'  - {label}: ({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f}) m')
-                else:
-                    lines.append(f'  - {label}: position unknown')
-            map_text = '\n'.join(lines)
-        else:
-            map_text = '  (none detected yet)'
+        map_text = self._format_map(sem_map, prefix='  - ')
 
         if pose:
             dx = pose.pose.position.x
