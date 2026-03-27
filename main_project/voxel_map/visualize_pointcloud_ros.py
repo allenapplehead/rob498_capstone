@@ -125,8 +125,8 @@ class PointCloudFusionVisualizer(Node):
         super().__init__('pointcloud_fusion_visualizer')
         
         self.declare_parameter('output_file', 'pointcloud_fusion.png')
-        self.declare_parameter('stride', 10)  # Take 1 in every 10 points
-        self.declare_parameter('max_points', 200000)
+        self.declare_parameter('stride', 40)  # Take 1 in every 40 points (≈1/4 density)
+        self.declare_parameter('max_points', 400000)
         
         self.output_file = self.get_parameter('output_file').value
         self.stride      = self.get_parameter('stride').value
@@ -137,6 +137,7 @@ class PointCloudFusionVisualizer(Node):
 
         self._pending_points = []
         self._all_points = []
+        self.trajectory = []   # list of (x, y, z, qx, qy, qz, qw)
         self._lock = threading.Lock()
 
         qos_profile = QoSProfile(
@@ -153,7 +154,30 @@ class PointCloudFusionVisualizer(Node):
         with self._lock:
             self._pending_points.extend(points)
 
+    @staticmethod
+    def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
+        """Rotate vector (vx,vy,vz) by quaternion (qx,qy,qz,qw)."""
+        tx = 2 * (qy * vz - qz * vy)
+        ty = 2 * (qz * vx - qx * vz)
+        tz = 2 * (qx * vy - qy * vx)
+        return (
+            vx + qw * tx + qy * tz - qz * ty,
+            vy + qw * ty + qz * tx - qx * tz,
+            vz + qw * tz + qx * ty - qy * tx,
+        )
+
+    def _cam_to_world_q(self, p):
+        """Return the camera-to-world quaternion for trajectory pose p=(x,y,z,qx,qy,qz,qw)."""
+        q_drone = np.array([p[3], p[4], p[5], p[6]])
+        return _quat_mul(q_drone, _Q_CAM_TO_BODY)
+
     def _pose_cb(self, msg: Odometry):
+        pos = msg.pose.pose.position
+        ori = msg.pose.pose.orientation
+
+        # Always record the trajectory pose
+        self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
+
         with self._lock:
             if not self._pending_points:
                 return
@@ -161,47 +185,38 @@ class PointCloudFusionVisualizer(Node):
             self._pending_points = []
 
             # Check capacity
-            current_total = len(self._all_points)
-            if current_total >= self.max_points:
+            if len(self._all_points) >= self.max_points:
                 return
-
-        # Extract transform
-        pos = msg.pose.pose.position
-        ori = msg.pose.pose.orientation
-        trans = (pos.x, pos.y, pos.z)
-        rot = (ori.x, ori.y, ori.z, ori.w)
 
         # Transform to global frame using fast numpy vectorization
         pts = np.array(points_to_transform, dtype=np.float64)
         # Compose drone quaternion with camera-to-body extrinsic (matches pc_to_voxel.py)
         q = _quat_mul(np.array([ori.x, ori.y, ori.z, ori.w]), _Q_CAM_TO_BODY)
         trans_arr = np.array([pos.x, pos.y, pos.z])
-        
+
         qx, qy, qz, qw = q
         vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
-        
+
         tx = 2 * (qy * vz - qz * vy)
         ty = 2 * (qz * vx - qx * vz)
         tz = 2 * (qx * vy - qy * vx)
-        
+
         cx = qy * tz - qz * ty
         cy = qz * tx - qx * tz
         cz = qx * ty - qy * tx
-        
+
         pts[:, 0] += qw * tx + cx + trans_arr[0]
         pts[:, 1] += qw * ty + cy + trans_arr[1]
         pts[:, 2] += qw * tz + cz + trans_arr[2]
-        
-        # Convert back to list of tuples to match self._all_points format
+
         global_batch = [tuple(row) for row in pts]
 
         with self._lock:
-            # Append but don't exceed max_points
             remaining_cap = self.max_points - len(self._all_points)
             self._all_points.extend(global_batch[:remaining_cap])
 
         self.get_logger().info(
-            f'Fusion status: {len(self._all_points)} total points stored.',
+            f'Fusion status: {len(self._all_points)} points, {len(self.trajectory)} trajectory poses.',
             throttle_duration_sec=2.0
         )
 
@@ -216,27 +231,125 @@ class PointCloudFusionVisualizer(Node):
         py = [p[1] for p in self._all_points]
         pz = [p[2] for p in self._all_points]
 
-        # 1. Interactive Plotly HTML
+        # ---------------------------------------------------------
+        # 1. Plotly interactive HTML
+        # ---------------------------------------------------------
         out_html = self.output_file.replace('.png', '.html')
         out_path_html = pathlib.Path(__file__).parent / out_html
 
         try:
             import plotly.graph_objects as go
-            pfig = go.Figure(data=[go.Scatter3d(
+            traces = []
+
+            # Point cloud
+            traces.append(go.Scatter3d(
                 x=px, y=py, z=pz,
                 mode='markers',
                 marker=dict(size=1.5, color=pz, colorscale='Viridis', opacity=0.5),
                 name='Raw Pointcloud'
-            )])
+            ))
+
+            # Camera trajectory + orientation cones
+            if self.trajectory:
+                tx = [p[0] for p in self.trajectory]
+                ty = [p[1] for p in self.trajectory]
+                tz = [p[2] for p in self.trajectory]
+                traces.append(go.Scatter3d(
+                    x=tx, y=ty, z=tz,
+                    mode='lines+markers',
+                    line=dict(color='white', width=3),
+                    marker=dict(
+                        size=3,
+                        color=list(range(len(self.trajectory))),
+                        colorscale='Plasma',
+                        showscale=False,
+                    ),
+                    name='Camera trajectory',
+                ))
+
+                # Orientation mini-axes — subsample to avoid clutter
+                ax_step = max(1, len(self.trajectory) // 40)
+                sub = self.trajectory[::ax_step]
+                pos_x = [p[0] for p in sub]
+                pos_y = [p[1] for p in sub]
+                pos_z = [p[2] for p in sub]
+
+                for local_axis, color, axis_name in [
+                    ((-1, 0, 0), 'Reds',   '-X-axis (forward)'),
+                    ((0,  1, 0), 'Greens', 'Y-axis (left)'),
+                    ((0,  0, 1), 'Blues',  'Z-axis (up)'),
+                ]:
+                    rotated = [self._quat_rotate(*self._cam_to_world_q(p), *local_axis) for p in sub]
+                    traces.append(go.Cone(
+                        x=pos_x, y=pos_y, z=pos_z,
+                        u=[r[0] for r in rotated],
+                        v=[r[1] for r in rotated],
+                        w=[r[2] for r in rotated],
+                        colorscale=color,
+                        sizemode='absolute',
+                        sizeref=0.12,
+                        showscale=False,
+                        name=axis_name,
+                    ))
+
+            pfig = go.Figure(data=traces)
             pfig.update_layout(
                 title=f"Fused Pointcloud Map ({len(self._all_points)} pts)",
-                scene=dict(xaxis_title='X', yaxis_title='Y', zaxis_title='Z', aspectmode='data'),
+                scene=dict(xaxis_title='X (m)', yaxis_title='Y (m)', zaxis_title='Z (m)', aspectmode='data'),
                 margin=dict(l=0, r=0, b=0, t=50)
             )
             pfig.write_html(str(out_path_html))
             self.get_logger().info(f'[OK] Saved interactive HTML to {out_path_html.name}')
         except ImportError:
             self.get_logger().warn('Plotly not installed, skipping HTML export.')
+
+        # ---------------------------------------------------------
+        # 2. Matplotlib static PNG
+        # ---------------------------------------------------------
+        fig = plt.figure(figsize=(10, 8))
+        ax = fig.add_subplot(111, projection='3d')
+
+        sc = ax.scatter(px, py, pz, c=pz, cmap='viridis', s=0.5, alpha=0.4)
+        plt.colorbar(sc, ax=ax, label='Z (m)')
+
+        if self.trajectory:
+            tx = [p[0] for p in self.trajectory]
+            ty = [p[1] for p in self.trajectory]
+            tz = [p[2] for p in self.trajectory]
+            n = len(self.trajectory)
+            colours = plt.cm.plasma([i / max(n - 1, 1) for i in range(n)])
+            for i in range(n - 1):
+                ax.plot(
+                    [tx[i], tx[i + 1]], [ty[i], ty[i + 1]], [tz[i], tz[i + 1]],
+                    color=colours[i], linewidth=1.5, alpha=0.9,
+                )
+            ax.scatter(tx[0],  ty[0],  tz[0],  color='lime', s=60, zorder=5, label='Start')
+            ax.scatter(tx[-1], ty[-1], tz[-1], color='red',  s=60, zorder=5, label='End')
+
+            qstep = max(1, n // 30)
+            sub = self.trajectory[::qstep]
+            fwd = [self._quat_rotate(*self._cam_to_world_q(p), -1, 0, 0) for p in sub]
+            ax.quiver(
+                [p[0] for p in sub], [p[1] for p in sub], [p[2] for p in sub],
+                [f[0] for f in fwd],  [f[1] for f in fwd],  [f[2] for f in fwd],
+                length=0.15, normalize=True, color='cyan', alpha=0.7, label='Orientation'
+            )
+            ax.legend(loc='upper left', fontsize=8)
+
+        ax.set_title('Fused Pointcloud + Camera Trajectory')
+        ax.set_xlabel('X (m)')
+        ax.set_ylabel('Y (m)')
+        ax.set_zlabel('Z (m)')
+
+        if px and py and pz:
+            pad = 0.5
+            ax.set_xlim([min(px) - pad, max(px) + pad])
+            ax.set_ylim([min(py) - pad, max(py) + pad])
+            ax.set_zlim([min(pz) - pad, max(pz) + pad])
+
+        out_path = pathlib.Path(__file__).parent / self.output_file
+        plt.savefig(str(out_path), dpi=300)
+        self.get_logger().info(f'[OK] Saved static PNG to {out_path.name}')
 
 
 def main(args=None):
