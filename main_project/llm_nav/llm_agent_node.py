@@ -172,6 +172,7 @@ Rules:
   volume above. If it is outside, refuse and explain why without calling any tool.
 - If an object is not in the list, call add_detection_class(label) and then navigate_to.
 - If the user asks what is visible, call list_objects().
+- If the user asks where the drone is or its current position, call get_drone_position() — do NOT guess from context.
 - Keep replies concise.
 - IMPORTANT: navigate_to and navigate_to_position only DISPATCH the goal — the drone
   has NOT arrived yet when the tool returns. Never say the drone has arrived or reached
@@ -374,6 +375,8 @@ class LLMAgentNode(Node):
             )
         if name == 'list_objects':
             return self._tool_list_objects()
+        if name == 'get_drone_position':
+            return self._tool_get_drone_position()
         if name == 'add_detection_class':
             return self._tool_add_class(args.get('label', ''))
         return f'Unknown tool: {name}'
@@ -457,6 +460,14 @@ class LLMAgentNode(Node):
         self._gui.append(f'Agent: {reply}\n', 'agent')
         self._set_status(reply)
         return reply
+
+    def _tool_get_drone_position(self) -> str:
+        with self._lock:
+            pose = self._drone_pose
+        if pose is None:
+            return 'Drone position unavailable (no pose received yet).'
+        p = pose.pose.position
+        return f'Drone is currently at ({p.x:.2f}, {p.y:.2f}, {p.z:.2f}) m.'
 
     def _tool_list_objects(self) -> str:
         with self._lock:
