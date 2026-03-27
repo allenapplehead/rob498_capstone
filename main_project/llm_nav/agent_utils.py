@@ -61,24 +61,22 @@ class LLMClient:
         self,
         messages: List[Dict],
         tools: List[Dict],
+        tool_choice: str = "auto",
     ) -> Any:
         """
         Send messages with tool definitions and return the raw completion.
 
         Parameters
         ----------
-        messages : list of OpenAI-format message dicts
-        tools    : list of OpenAI-format tool dicts (type="function")
-
-        Returns
-        -------
-        openai.types.chat.ChatCompletion
+        messages    : list of OpenAI-format message dicts
+        tools       : list of OpenAI-format tool dicts (type="function")
+        tool_choice : "auto" | "required" — "required" forces at least one tool call
         """
         return self._client.chat.completions.create(
             model=self.model,
             messages=messages,
             tools=tools,
-            tool_choice="auto",
+            tool_choice=tool_choice,
         )
 
     def chat(self, messages: List[Dict]) -> str:
