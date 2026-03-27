@@ -6,7 +6,7 @@ camera pose over ZMQ (PUSH socket) using msgpack serialisation.
 Wire format (msgpack dict per frame):
   {
     "ts":                   [sec: int, nanosec: int],
-    "pose":                 {"x","y","z","qx","qy","qz","qw"},  # latest /camera/odom/sample
+    "pose":                 {"x","y","z","qx","qy","qz","qw"},  # latest /camera/pose/sample
     "left":                 <bytes: JPEG>,
     "right":                <bytes: JPEG>,
     "disparity":            <bytes: zlib-compressed float32 little-endian array>,
@@ -216,7 +216,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--left",     default="/camera/fisheye1/image_raw/rectified")
     parser.add_argument("--right",    default="/camera/fisheye2/image_raw/rectified")
     parser.add_argument("--disparity",default="/disparity")
-    parser.add_argument("--pose",     default="/camera/odom/sample", help="Odometry pose topic")
+    parser.add_argument("--pose",     default="/camera/pose/sample", help="Odometry pose topic")
     parser.add_argument("--jpeg-quality", type=int, default=80,     help="JPEG quality 1-100")
     parser.add_argument("--slop",     type=float, default=0.01,     help="Sync slop (seconds)")
     parser.add_argument("--subsample", type=int, default=1,         help="Send every Nth synced frame (1=all, 2=every other, etc.)")
