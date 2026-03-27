@@ -82,7 +82,7 @@ def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
     raise KeyError("PointCloud2 has no field '%s'" % field_name)
 
 
-def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1):
+def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1, max_range: float = float('inf')):
     """Yield filtered (x, y, z) tuples from a PointCloud2 message."""
     data  = bytes(cloud_msg.data)
     step  = cloud_msg.point_step
@@ -91,6 +91,8 @@ def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1):
     ox = _get_field_offset(cloud_msg, 'x')
     oy = _get_field_offset(cloud_msg, 'y')
     oz = _get_field_offset(cloud_msg, 'z')
+
+    max_r2 = max_range * max_range
 
     for f in cloud_msg.fields:
         if f.name == 'x':
@@ -113,6 +115,8 @@ def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1):
 
         if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
             continue
+        if x * x + y * y + z * z > max_r2:
+            continue
         yield x, y, z
 
 
@@ -125,12 +129,14 @@ class PointCloudFusionVisualizer(Node):
         super().__init__('pointcloud_fusion_visualizer')
         
         self.declare_parameter('output_file', 'pointcloud_fusion.png')
-        self.declare_parameter('stride', 40)  # Take 1 in every 40 points (≈1/4 density)
-        self.declare_parameter('max_points', 400000)
+        self.declare_parameter('stride', 10)  # Take 1 in every 20 points
+        self.declare_parameter('max_points', 200000)
+        self.declare_parameter('max_range', 2.0)  # Sensor-frame radial cutoff (metres)
         
         self.output_file = self.get_parameter('output_file').value
         self.stride      = self.get_parameter('stride').value
         self.max_points  = self.get_parameter('max_points').value
+        self.max_range   = self.get_parameter('max_range').value
 
         self.get_logger().info(f'PointCloud Visualizer started (stride={self.stride}, max_points={self.max_points}).')
         self.get_logger().info('Accumulating fused points... (Press Ctrl+C to save the map!)')
@@ -150,7 +156,7 @@ class PointCloudFusionVisualizer(Node):
         self.create_subscription(Odometry, '/camera/pose/sample', self._pose_cb, qos_profile)
 
     def _cloud_cb(self, msg: PointCloud2):
-        points = list(_iter_xyz(msg, stride=self.stride))
+        points = list(_iter_xyz(msg, stride=self.stride, max_range=self.max_range))
         with self._lock:
             self._pending_points.extend(points)
 
