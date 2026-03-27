@@ -117,8 +117,8 @@ class StreamSyncedImages(Node):
         self._sock.bind(f"tcp://{zmq_host}:{zmq_port}")
         self.get_logger().info(f"ZMQ PUSH socket bound to tcp://{zmq_host}:{zmq_port}")
 
-        # Pose subscriber (independent rate — just keep latest)
-        self.create_subscription(Odometry, pose_topic, self._pose_cb, 10)
+        from rclpy.qos import qos_profile_sensor_data
+        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_sensor_data)
 
         # Image subscribers + approx-time sync
         self._sub_left  = message_filters.Subscriber(self, Image, left_topic)

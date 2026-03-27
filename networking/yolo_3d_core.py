@@ -26,8 +26,10 @@ except ImportError:
 # T265 Camera Constants  (half-res rectified output: 424 × 400 px)
 # Raw calibration is at 848×800; all pixel quantities are halved for half-res.
 # ---------------------------------------------------------------------------
-FOCAL_LENGTH_X: float = 285.727813720703 / 2.0   # fx  (px)
-FOCAL_LENGTH_Y: float = 285.767211914062 / 2.0   # fy  (px)
+# FOCAL_LENGTH_X: float = 285.727813720703 / 2.0   # fx  (px)
+# FOCAL_LENGTH_Y: float = 285.767211914062 / 2.0   # fy  (px)
+FOCAL_LENGTH_X: float = 1144.0 # fx  (px)
+FOCAL_LENGTH_Y: float = 1144.0 # fy  (px)
 PRINCIPAL_X:    float = 414.698791503906 / 2.0   # cx  (px)
 PRINCIPAL_Y:    float = 405.671203613281 / 2.0   # cy  (px)
 BASELINE:       float = 0.064378                  # metres
@@ -90,6 +92,9 @@ def run_yolo_and_estimate(
     Single-instance classes keep the bare class name ("person").
     The original class name is always available as det["label_class"].
     """
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        
     results = model.predict(image, conf=conf, verbose=False)
     detections = []
     h_d, w_d = disparity.shape[:2]
