@@ -13,6 +13,8 @@ import pathlib
 import struct
 import threading
 
+import numpy as np
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -28,6 +30,23 @@ from sensor_msgs.msg import PointCloud2
 # ---------------------------------------------------------------------------
 # Transformation Logic
 # ---------------------------------------------------------------------------
+
+# Extrinsic calibration: camera sensor frame → drone body frame
+# Matches pc_to_voxel.py: cam Z→drone −X, cam X→drone +Y, cam Y→drone −Z
+_Q_CAM_TO_BODY = np.array([-0.5, 0.5, -0.5, 0.5])
+
+
+def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Hamilton product of two quaternions stored as [qx, qy, qz, qw]."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([
+        aw*bx + ax*bw + ay*bz - az*by,
+        aw*by - ax*bz + ay*bw + az*bx,
+        aw*bz + ax*by - ay*bx + az*bw,
+        aw*bw - ax*bx - ay*by - az*bz,
+    ])
+
 
 def q_rotate(q, v):
     """Rotate 3D vector v by quaternion q (x, y, z, w)."""
@@ -153,10 +172,9 @@ class PointCloudFusionVisualizer(Node):
         rot = (ori.x, ori.y, ori.z, ori.w)
 
         # Transform to global frame using fast numpy vectorization
-        import numpy as np
-        
         pts = np.array(points_to_transform, dtype=np.float64)
-        q = np.array([ori.x, ori.y, ori.z, ori.w])
+        # Compose drone quaternion with camera-to-body extrinsic (matches pc_to_voxel.py)
+        q = _quat_mul(np.array([ori.x, ori.y, ori.z, ori.w]), _Q_CAM_TO_BODY)
         trans_arr = np.array([pos.x, pos.y, pos.z])
         
         qx, qy, qz, qw = q
