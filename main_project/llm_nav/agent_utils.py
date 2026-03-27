@@ -186,6 +186,14 @@ DRONE_TOOLS = [
         },
     ),
     make_tool(
+        name="get_drone_position",
+        description=(
+            "Return the drone's current live position in metres. "
+            "Call this whenever the user asks where the drone is, its current location, or its coordinates."
+        ),
+        parameters={"type": "object", "properties": {}},
+    ),
+    make_tool(
         name="add_detection_class",
         description=(
             "Tell the YOLO detector to start looking for a new object class. "
