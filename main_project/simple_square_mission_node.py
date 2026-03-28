@@ -47,6 +47,8 @@ SQUARE_CORNERS = [
 SURVEY_CENTRE_DX = 0.0
 SURVEY_CENTRE_DY = 1.0
 
+TOTAL_LAPS = 2   # number of full squares to fly before returning to origin
+
 
 def _yaw_to_quat(yaw: float):
     """Convert a yaw angle (radians, ROS convention) to (x, y, z, w) quaternion."""
@@ -74,6 +76,7 @@ class SimpleSquareMissionNode(Node):
 
         # Index into SQUARE_CORNERS (current target)
         self.wp_index  = 0
+        self.lap       = 0          # current lap (0-indexed); flies TOTAL_LAPS laps total
 
         # Fixed yaw quaternion for the current leg (snapped at each corner)
         self.edge_yaw_quat = None
@@ -128,6 +131,7 @@ class SimpleSquareMissionNode(Node):
 
         self.state         = self.TAKEOFF
         self.wp_index      = 0
+        self.lap           = 0
         self.takeoff_x     = None
         self.takeoff_y     = None
         self.hover_z       = None
@@ -251,15 +255,27 @@ class SimpleSquareMissionNode(Node):
             )
 
             if dist < WAYPOINT_RADIUS:
-                self.get_logger().info(f'Arrived at corner {self.wp_index}.')
-
                 # Snap yaw from the corner we just reached (for the next leg)
                 self._snap_yaw_from(tx, ty)
                 self.wp_index += 1
 
                 if self.wp_index >= len(SQUARE_CORNERS):
-                    self.get_logger().info('All corners visited – returning to origin.')
-                    self.state = self.RETURN
+                    self.lap += 1
+                    self.wp_index = 0
+                    if self.lap >= TOTAL_LAPS:
+                        self.get_logger().info(
+                            f'Lap {self.lap}/{TOTAL_LAPS} complete – returning to origin.'
+                        )
+                        self.state = self.RETURN
+                    else:
+                        self.get_logger().info(
+                            f'Lap {self.lap}/{TOTAL_LAPS} complete – starting next lap.'
+                        )
+                else:
+                    self.get_logger().info(
+                        f'Arrived at corner {self.wp_index - 1} '
+                        f'(lap {self.lap + 1}/{TOTAL_LAPS}).'
+                    )
 
         # ── RETURN to take-off XY ─────────────────────────────────────────────
         elif self.state == self.RETURN:
