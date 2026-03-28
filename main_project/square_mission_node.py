@@ -19,7 +19,7 @@ from geometry_msgs.msg import PoseStamped
 from std_srvs.srv import Trigger
 
 # ── Tuning ───────────────────────────────────────────────────────────────────
-HOVER_HEIGHT    = 1.0    # metres above take-off ground level
+HOVER_HEIGHT    = 0.5    # metres above take-off ground level
 WAYPOINT_RADIUS = 0.20   # arrival threshold (metres)
 CONTROL_RATE_HZ = 20     # setpoint publish frequency
 LAND_STEP       = 0.025  # metres descended per control tick during landing
