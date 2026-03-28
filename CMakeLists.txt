@@ -27,9 +27,10 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}/
 )
 install(PROGRAMS
-  exercise2/redirect_pose.py
-  exercise2/comm_node.py
-  exercise2/drone_controller.py
+  exercise3/redirect_pose.py
+  exercise3/comm_node.py
+  exercise3/comm_node_3.py
+  exercise3/drone_controller.py
   recovery/detect_target.py
   recovery/recovery.py
   recovery/visual_servo.py
