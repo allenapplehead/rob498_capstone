@@ -45,11 +45,27 @@ class Track:
         self.label = label
         self.history = [(x, y, z, ts)]
         self.confirmed = False
+        
+        # EMA smoothed state
+        self.kf_x = x
+        self.kf_y = y
+        self.kf_z = z
+        self.last_ts = ts
+        self.alpha = 0.2  # Smoothing factor (lower = smoother but lags)
 
     def update(self, x: float, y: float, z: float, ts: float):
         self.history.append((x, y, z, ts))
+        if len(self.history) > 100:
+            self.history.pop(0)
+            
+        self.last_ts = ts
         if ts - self.history[0][3] > 2.0:
             self.confirmed = True
+            
+        # Exponential Moving Average for pose stability
+        self.kf_x = self.alpha * x + (1.0 - self.alpha) * self.kf_x
+        self.kf_y = self.alpha * y + (1.0 - self.alpha) * self.kf_y
+        self.kf_z = self.alpha * z + (1.0 - self.alpha) * self.kf_z
 
 
 def parse_args() -> argparse.Namespace:
@@ -105,8 +121,8 @@ def main() -> None:
     # Tracking State
     tracks = []
     traj_x = []
-    traj_z = []
-    map_bounds = {"xmin": -5.0, "xmax": 5.0, "zmin": -2.0, "zmax": 8.0}
+    traj_y = []
+    map_bounds = None
 
     # -- ZMQ PULL ------------------------------------------------------------
     ctx  = zmq.Context()
@@ -152,16 +168,30 @@ def main() -> None:
             p_cam = np.array([pose["x"], pose["y"], pose["z"]])
             rot_cam = R.from_quat([pose["qx"], pose["qy"], pose["qz"], pose["qw"]])
             
+            # Initialize map limits on the very first pose
+            if map_bounds is None:
+                map_bounds = {
+                    "xmin": p_cam[0] - 5.0, 
+                    "xmax": p_cam[0] + 5.0, 
+                    "ymin": p_cam[1] - 5.0, 
+                    "ymax": p_cam[1] + 5.0
+                }
+            
             curr_time = sec + nanosec * 1e-9
             
             if True: # keep trajectory
-                if not traj_x or np.hypot(p_cam[0]-traj_x[-1], p_cam[2]-traj_z[-1]) > 0.05:
+                if not traj_x or np.hypot(p_cam[0]-traj_x[-1], p_cam[1]-traj_y[-1]) > 0.05:
                     traj_x.append(p_cam[0])
-                    traj_z.append(p_cam[2])
+                    traj_y.append(p_cam[1])
 
             for det in detections:
-                p_obj_cam = np.array([det["X"], det["Y"], det["Z"]])
-                p_obj_world = rot_cam.apply(p_obj_cam) + p_cam
+                # The detector returns points in standard optical frame: 
+                # +X is Right, +Y is Down, +Z is Forward
+                #
+                # The camera_pose_frame (ROS convention) expects:
+                # +X is Forward, +Y is Left, +Z is Up
+                p_obj_body = np.array([det["Z"], -det["X"], -det["Y"]])
+                p_obj_world = rot_cam.apply(p_obj_body) + p_cam
                 det["X_w"] = float(p_obj_world[0])
                 det["Y_w"] = float(p_obj_world[1])
                 det["Z_w"] = float(p_obj_world[2])
@@ -169,34 +199,88 @@ def main() -> None:
                 # Expand global bounds dynamically
                 map_bounds["xmin"] = min(map_bounds["xmin"], det["X_w"] - 2.0)
                 map_bounds["xmax"] = max(map_bounds["xmax"], det["X_w"] + 2.0)
-                map_bounds["zmin"] = min(map_bounds["zmin"], det["Z_w"] - 2.0)
-                map_bounds["zmax"] = max(map_bounds["zmax"], det["Z_w"] + 2.0)
+                map_bounds["ymin"] = min(map_bounds["ymin"], det["Y_w"] - 2.0)
+                map_bounds["ymax"] = max(map_bounds["ymax"], det["Y_w"] + 2.0)
                 
-                # Match to existing tracks
-                best_track = None
-                min_dist = 1.0 # 1 meter grouping radius
-                for t in tracks:
+                # -------------------------------------------------------------
+                # Track Association: Greedy Bipartite Matching
+                # -------------------------------------------------------------
+            distances = []
+            for d_idx, det in enumerate(detections):
+                # We use the smoothed kf_x state for robust matching
+                for t_idx, t in enumerate(tracks):
                     if t.label == det["label_class"]:
-                        last_x, last_y, last_z, _ = t.history[-1]
-                        dist = np.sqrt((det["X_w"] - last_x)**2 + (det["Y_w"] - last_y)**2 + (det["Z_w"] - last_z)**2)
-                        if dist < min_dist:
-                            min_dist = dist
-                            best_track = t
-                            
-                if best_track is not None:
-                    best_track.update(det["X_w"], det["Y_w"], det["Z_w"], curr_time)
-                else:
-                    tracks.append(Track(det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time))
+                        dist = np.sqrt((det["X_w"] - t.kf_x)**2 + (det["Y_w"] - t.kf_y)**2 + (det["Z_w"] - t.kf_z)**2)
+                        if dist < 2.0:  # Increased match tolerance to 2.0m for noise
+                            distances.append((dist, d_idx, t_idx))
+            
+            distances.sort(key=lambda x: x[0])  # Sort by closest first
+            
+            matched_d_idxs = set()
+            matched_t_idxs = set()
+            
+            # Map detections to unique tracks
+            for dist, d_idx, t_idx in distances:
+                if d_idx not in matched_d_idxs and t_idx not in matched_t_idxs:
+                    matched_d_idxs.add(d_idx)
+                    matched_t_idxs.add(t_idx)
+                    det = detections[d_idx]
+                    tracks[t_idx].update(det["X_w"], det["Y_w"], det["Z_w"], curr_time)
+            
+            # Spawn new tracks for completely unmatched detections (with 3D NMS)
+            for d_idx, det in enumerate(detections):
+                if d_idx not in matched_d_idxs:
+                    # 3D NMS check: is this detection super close to an existing track anyway?
+                    # (this happens when YOLO outputs 2 boxes for 1 object in the exact same frame)
+                    too_close = False
+                    for t in tracks:
+                        if t.label == det["label_class"]:
+                            dist = np.sqrt((det["X_w"] - t.kf_x)**2 + (det["Y_w"] - t.kf_y)**2 + (det["Z_w"] - t.kf_z)**2)
+                            if dist < 2.0:
+                                too_close = True
+                                break
+                    if not too_close:
+                        tracks.append(Track(det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time))
 
+            # Glob (Merge) any duplicate tracks that drift too close to each other
+            merged_tracks = []
+            for t in tracks:
+                merged = False
+                for mt in merged_tracks:
+                    if t.label == mt.label:
+                        dist = np.sqrt((t.kf_x - mt.kf_x)**2 + (t.kf_y - mt.kf_y)**2 + (t.kf_z - mt.kf_z)**2)
+                        if dist < 2.0:  # 2.0 meter merge radius
+                            # Blend their states
+                            mt.kf_x = (mt.kf_x + t.kf_x) / 2.0
+                            mt.kf_y = (mt.kf_y + t.kf_y) / 2.0
+                            mt.kf_z = (mt.kf_z + t.kf_z) / 2.0
+                            if t.history[0][3] < mt.history[0][3]: # keep earliest first_seen
+                                mt.history.insert(0, t.history[0])
+                            mt.last_ts = max(mt.last_ts, t.last_ts)
+                            # Or operator for confirmed state
+                            mt.confirmed = mt.confirmed or t.confirmed
+                            merged = True
+                            break
+                if not merged:
+                    merged_tracks.append(t)
+            tracks = merged_tracks
+
+            # Prune unconfirmed ghost tracks unseen for 1.0 second
+            alive_tracks = []
+            for t in tracks:
+                if t.confirmed or (curr_time - t.last_ts < 1.0):
+                    alive_tracks.append(t)
+            tracks = alive_tracks
+            
             # Print
+            confirmed_tracks = [t for t in tracks if t.confirmed]
             print(
                 f"[{received:>6}] ts={sec}_{nanosec:09d} | "
                 f"pose=({pose['x']:+.2f},{pose['y']:+.2f},{pose['z']:+.2f}) | "
-                f"{len(detections)} detection(s)"
+                f"{len(detections)} detection(s) -> {len(confirmed_tracks)} Confirmed Tracks"
             )
-            for det in detections:
-                print(f"         {det['label']:<20} "
-                      f"World XYZ=({det['X_w']:+.3f}, {det['Y_w']:+.3f}, {det['Z_w']:.3f})m")
+            for i, t in enumerate(confirmed_tracks):
+                print(f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m")
 
             # Send semantic map
             if sender is not None and detections:
@@ -211,23 +295,29 @@ def main() -> None:
                 
                 # Plot world frame BEV
                 ax_bev.cla()
-                ax_bev.set_title("BEV World Map (X-Z)")
-                ax_bev.set_xlabel("X (m) - Right")
-                ax_bev.set_ylabel("Z (m) - Forward")
+                ax_bev.set_title("BEV World Map (X-Y)")
+                ax_bev.set_xlabel("X (m)")
+                ax_bev.set_ylabel("Y (m)")
                 
                 # Plot camera trajectory
                 if traj_x:
-                    ax_bev.plot(traj_x, traj_z, 'r-', alpha=0.5, label='Drone Trajectory')
-                ax_bev.scatter(p_cam[0], p_cam[2], c='r', marker='^', s=100, label='Current Drone', zorder=5)
+                    ax_bev.plot(traj_x, traj_y, 'r-', alpha=0.5, label='Drone Trajectory')
+                
+                # Plot current drone pose as a rotated arrow
+                # Flipping the arrow 180 degrees per request (+X in camera body frame)
+                fwd_world = rot_cam.apply(np.array([1.0, 0.0, 0.0]))
+                mag = 0.5  # half-meter arrow length
+                ax_bev.arrow(p_cam[0], p_cam[1], fwd_world[0]*mag, fwd_world[1]*mag, 
+                             head_width=0.3, head_length=0.3, fc='r', ec='r', zorder=5, label='Current Drone')
+                ax_bev.scatter(p_cam[0], p_cam[1], c='k', marker='o', s=20, zorder=6) # Center dot
                 
                 # Plot tracks
                 for t in tracks:
-                    lx, ly, lz, _ = t.history[-1]
                     if t.confirmed:
-                        ax_bev.scatter(lx, lz, c='b', marker='s', s=80, zorder=4)
-                        ax_bev.text(lx, lz + 0.1, f"{t.label}", size=10, weight='bold', color='blue', ha='center')
+                        ax_bev.scatter(t.kf_x, t.kf_y, c='b', marker='s', s=80, zorder=4)
+                        ax_bev.text(t.kf_x, t.kf_y + 0.1, f"{t.label}", size=10, weight='bold', color='blue', ha='center')
                     else:
-                        ax_bev.scatter(lx, lz, c='gray', marker='o', s=30, alpha=0.5, zorder=3)
+                        ax_bev.scatter(t.kf_x, t.kf_y, c='gray', marker='o', s=30, alpha=0.5, zorder=3)
                 
                 ax_bev.legend(loc='lower left', prop={'size': 8})
                 ax_bev.grid(True)
@@ -236,12 +326,12 @@ def main() -> None:
                 if traj_x:
                     map_bounds["xmin"] = min(map_bounds["xmin"], min(traj_x) - 2.0)
                     map_bounds["xmax"] = max(map_bounds["xmax"], max(traj_x) + 2.0)
-                    map_bounds["zmin"] = min(map_bounds["zmin"], min(traj_z) - 2.0)
-                    map_bounds["zmax"] = max(map_bounds["zmax"], max(traj_z) + 2.0)
+                    map_bounds["ymin"] = min(map_bounds["ymin"], min(traj_y) - 2.0)
+                    map_bounds["ymax"] = max(map_bounds["ymax"], max(traj_y) + 2.0)
                 
                 # Show full global map
                 ax_bev.set_xlim([map_bounds["xmin"], map_bounds["xmax"]])
-                ax_bev.set_ylim([map_bounds["zmin"], map_bounds["zmax"]])
+                ax_bev.set_ylim([map_bounds["ymin"], map_bounds["ymax"]])
                 ax_bev.set_aspect('equal', adjustable='datalim')
                 
                 plt.pause(0.001)
