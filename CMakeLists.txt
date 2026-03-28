@@ -43,6 +43,7 @@ install(PROGRAMS
   # Core nodes
   main_project/comm_node.py
   main_project/square_mission_node.py
+  main_project/simple_square_mission_node.py
   main_project/drone_controller.py
   main_project/redirect_pose.py
   main_project/mavros.launch.py
