@@ -162,6 +162,9 @@ class PointCloudFusionVisualizer(Node):
         )
         self._sync.registerCallback(self._synced_cb)
 
+        # Separate subscription for trajectory — always recorded, independent of sync.
+        self.create_subscription(Odometry, '/camera/pose/sample', self._traj_cb, qos_profile)
+
     @staticmethod
     def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
         """Rotate vector (vx,vy,vz) by quaternion (qx,qy,qz,qw)."""
@@ -179,13 +182,16 @@ class PointCloudFusionVisualizer(Node):
         q_drone = np.array([p[3], p[4], p[5], p[6]])
         return _quat_mul(q_drone, _Q_CAM_TO_BODY)
 
+    def _traj_cb(self, msg: Odometry):
+        """Always records every pose for the trajectory overlay."""
+        pos = msg.pose.pose.position
+        ori = msg.pose.pose.orientation
+        self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
+
     def _synced_cb(self, cloud_msg: PointCloud2, odom_msg: Odometry):
         """Called only when a cloud and pose are matched by timestamp (within slop)."""
         pos = odom_msg.pose.pose.position
         ori = odom_msg.pose.pose.orientation
-
-        # Record trajectory
-        self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
 
         with self._lock:
             if len(self._all_points) >= self.max_points:
