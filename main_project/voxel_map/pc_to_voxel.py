@@ -235,8 +235,8 @@ class VoxelmapImproved(Node):
             throttle_duration_sec=1.0,
         )
 
-        stamp    = msg.header.stamp
-        frame_id = msg.header.frame_id or 'map'
+        stamp    = odom_msg.header.stamp
+        frame_id = odom_msg.header.frame_id or 'map'
 
         if stable_voxels:
             self._publish_centres(stable_voxels, probs, stamp, frame_id)
