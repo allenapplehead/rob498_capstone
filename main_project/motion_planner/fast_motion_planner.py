@@ -416,7 +416,7 @@ class FastMotionPlannerNode(Node):
         )
 
         # ---- Subscribers ----
-        self.create_subscription(PoseArray,   '/voxel_centress',             self._voxel_cb, reliable)
+        self.create_subscription(PoseArray,   '/voxel_centres',              self._voxel_cb, reliable)
         self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,  sensor)
         self.create_subscription(PoseStamped, '/motion_planner/goal',       self._goal_cb,  reliable)
 

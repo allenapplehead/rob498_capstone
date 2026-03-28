@@ -192,9 +192,9 @@ def main() -> None:
                 # +X is Forward, +Y is Left, +Z is Up
                 p_obj_body = np.array([det["Z"], -det["X"], -det["Y"]])
                 p_obj_world = rot_cam.apply(p_obj_body) + p_cam
-                det["X_w"] = float(p_obj_world[0])
-                det["Y_w"] = float(p_obj_world[1])
-                det["Z_w"] = float(p_obj_world[2])
+                det["X_w"] = -float(p_obj_world[0])  # flip to match MAVROS frame (mirrors redirect_pose.py)
+                det["Y_w"] = -float(p_obj_world[1])
+                det["Z_w"] =  float(p_obj_world[2])
                 
                 # Expand global bounds dynamically
                 map_bounds["xmin"] = min(map_bounds["xmin"], det["X_w"] - 2.0)
@@ -284,7 +284,7 @@ def main() -> None:
 
             # Send semantic map
             if sender is not None and detections:
-                sender.send({det["label"]: [det["X"], det["Y"], det["Z"]]
+                sender.send({det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]]
                              for det in detections})
 
             # Display
