@@ -1,309 +1,200 @@
 #!/usr/bin/env python3
 """
 simple_square_mission_node.py – ROB498 Capstone
-Simplified square mission: takeoff → 4 corner waypoints → return to origin → land.
+Square mission: takeoff → 4 corners × 2 laps → return to origin → land.
 
-Camera yaw snaps to face the square centre at each corner departure.
-The heading is held constant for the entire leg between corners (no continuous rotation).
-For a symmetric square the snap at each corner is exactly 90 degrees.
+Yaw snaps at each corner to face the centre of the square (90° turn per corner).
+Heading is held constant along each edge.
 
-Square layout (offsets relative to captured take-off position):
-
-    (-1,+2) ──────── (+1,+2)
-       |     centre      |
-       |     (0, +1)     |
-    (-1, 0) ──────── (+1, 0)
-               (0, 0)
-            take-off / land
-
-Start the mission:
-    ros2 service call /square_mission/start std_srvs/srv/Trigger
+Start:  ros2 service call /square_mission/start std_srvs/srv/Trigger
 """
 
 import math
+import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped
 from std_srvs.srv import Trigger
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy
 
-# ── Tuning ────────────────────────────────────────────────────────────────────
-HOVER_HEIGHT    = 0.5    # metres above take-off ground level
-WAYPOINT_RADIUS = 0.20   # arrival threshold (metres)
-CONTROL_RATE_HZ = 20     # setpoint publish frequency
-LAND_STEP       = 0.025  # metres descended per control tick during landing
-MAX_SPEED       = 0.15   # m/s – maximum cruise speed
+# ── Mission parameters ────────────────────────────────────────────────────────
+HOVER_HEIGHT     = 0.5    # m above take-off ground
+WAYPOINT_RADIUS  = 0.20   # arrival threshold (m)
+LAND_STEP        = 0.025  # m descended per tick during landing
+CONTROL_RATE_HZ  = 20
 
-# Four corners of the square (dx, dy) relative to the captured take-off position.
-SQUARE_CORNERS = [
-    (-1.0,  0.0),   # 0: bottom-left
-    (-1.0, +2.0),   # 1: top-left
-    (+1.0, +2.0),   # 2: top-right
-    (+1.0,  0.0),   # 3: bottom-right
-]
+# Corner offsets (dx, dy) relative to take-off position, repeated for 2 laps
+CORNER_OFFSETS = [
+    (-1.0,  0.0),   # bottom-left
+    (-1.0, +2.0),   # top-left
+    (+1.0, +2.0),   # top-right
+    (+1.0,  0.0),   # bottom-right
+] * 2  # two full laps
 
-# Centre of the square (relative to take-off).
-# All yaw snaps point from the current corner toward this point.
-SURVEY_CENTRE_DX = 0.0
-SURVEY_CENTRE_DY = 1.0
-
-TOTAL_LAPS = 2   # number of full squares to fly before returning to origin
-
-
-def _yaw_to_quat(yaw: float):
-    """Convert a yaw angle (radians, ROS convention) to (x, y, z, w) quaternion."""
-    return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
 
 
 class SimpleSquareMissionNode(Node):
-    IDLE    = "IDLE"
-    TAKEOFF = "TAKEOFF"
-    MISSION = "MISSION"
-    RETURN  = "RETURN"
-    LAND    = "LAND"
-    DONE    = "DONE"
 
     def __init__(self):
         super().__init__('simple_square_mission')
 
-        self.state      = self.IDLE
-        self.local_pose = PoseStamped()
+        qos = QoSProfile(reliability=QoSReliabilityPolicy.RELIABLE, depth=10)
 
-        # Captured once when TAKEOFF begins
-        self.takeoff_x = None
-        self.takeoff_y = None
-        self.hover_z   = None
+        self.create_service(Trigger, 'square_mission/start', self.callback_launch)
+        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self.callback_pose, qos)
+        self.pub_setpoint = self.create_publisher(PoseStamped, '/mavros/setpoint_position/local', qos)
+        self.create_timer(1.0 / CONTROL_RATE_HZ, self.control_loop)
 
-        # Index into SQUARE_CORNERS (current target)
-        self.wp_index  = 0
-        self.lap       = 0          # current lap (0-indexed); flies TOTAL_LAPS laps total
-
-        # Fixed yaw quaternion for the current leg (snapped at each corner)
-        self.edge_yaw_quat = None
-
-        self.landing_z = None
-
-        # Stepped position command that ramps toward each target at MAX_SPEED
-        self.cmd_x = None
-        self.cmd_y = None
-        self.cmd_z = None
-
-        qos_be = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=10,
-        )
-
-        self.create_subscription(
-            PoseStamped,
-            'mavros/local_position/pose',
-            self._pose_cb,
-            qos_be,
-        )
-
-        self.setpoint_pub = self.create_publisher(
-            PoseStamped,
-            'mavros/setpoint_position/local',
-            10,
-        )
-
-        self.create_service(Trigger, 'square_mission/start', self._start_cb)
-        self.create_timer(1.0 / CONTROL_RATE_HZ, self._tick)
+        self.state           = 'Idle'
+        self.current_pose    = None   # np.array [x, y, z]
+        self.initial_pos     = None   # captured on launch
+        self.waypoints       = None   # list of np.array [x, y, z]
+        self.yaws            = None   # yaw (rad) for each waypoint leg
+        self.wp_index        = 0
+        self.landing_z       = None
 
         self.get_logger().info(
             'SimpleSquareMissionNode ready.\n'
-            '  Call: ros2 service call /square_mission/start std_srvs/srv/Trigger\n'
-            f'  Square: 2×2 m, {len(SQUARE_CORNERS)} corners, '
-            f'hover height: {HOVER_HEIGHT:.1f} m, max speed: {MAX_SPEED:.2f} m/s'
+            '  ros2 service call /square_mission/start std_srvs/srv/Trigger'
         )
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
 
-    def _pose_cb(self, msg: PoseStamped):
-        self.local_pose = msg
-
-    def _start_cb(self, request, response):
-        if self.state not in (self.IDLE, self.DONE):
+    def callback_launch(self, request, response):
+        if self.state not in ('Idle', 'Done'):
             response.success = False
-            response.message = f'Mission already running (state={self.state}).'
-            self.get_logger().warn(response.message)
+            response.message = f'Already running (state={self.state})'
             return response
-
-        self.state         = self.TAKEOFF
-        self.wp_index      = 0
-        self.lap           = 0
-        self.takeoff_x     = None
-        self.takeoff_y     = None
-        self.hover_z       = None
-        self.landing_z     = None
-        self.cmd_x         = None
-        self.cmd_y         = None
-        self.cmd_z         = None
-        self.edge_yaw_quat = None
-
-        self.get_logger().info('Square mission started – TAKEOFF phase.')
+        self.state       = 'Launch'
+        self.wp_index    = 0
+        self.initial_pos = None
+        self.waypoints   = None
+        self.yaws        = None
+        self.landing_z   = None
+        self.get_logger().info('Launch requested – taking off.')
         response.success = True
-        response.message = 'Square mission started.'
+        response.message = 'Drone taking off.'
         return response
 
-    # ── Helpers ───────────────────────────────────────────────────────────────
-
-    def _pose_valid(self) -> bool:
-        o = self.local_pose.pose.orientation
-        return not (o.x == 0.0 and o.y == 0.0 and o.z == 0.0 and o.w == 0.0)
-
-    def _dist3(self, tx: float, ty: float, tz: float) -> float:
-        p = self.local_pose.pose.position
-        return math.sqrt((p.x - tx)**2 + (p.y - ty)**2 + (p.z - tz)**2)
-
-    def _snap_yaw_from(self, px: float, py: float):
-        """
-        Snap self.edge_yaw_quat to face from (px, py) toward the survey centre.
-        Logs the resulting heading angle for debugging.
-        """
-        cx  = self.takeoff_x + SURVEY_CENTRE_DX
-        cy  = self.takeoff_y + SURVEY_CENTRE_DY
-        yaw = math.atan2(cy - py, cx - px)
-        self.edge_yaw_quat = _yaw_to_quat(yaw)
-        self.get_logger().info(
-            f'  → yaw snap to {math.degrees(yaw):.1f}° '
-            f'(from ({px:.2f},{py:.2f}) toward centre ({cx:.2f},{cy:.2f}))'
-        )
-
-    def _step_cmd_toward(self, tx: float, ty: float, tz: float):
-        """Advance the commanded position one tick toward (tx, ty, tz) at MAX_SPEED."""
-        step = MAX_SPEED / CONTROL_RATE_HZ
-        dx   = tx - self.cmd_x
-        dy   = ty - self.cmd_y
-        dz   = tz - self.cmd_z
-        dist = math.sqrt(dx*dx + dy*dy + dz*dz)
-        if dist <= step:
-            self.cmd_x, self.cmd_y, self.cmd_z = tx, ty, tz
-        else:
-            ratio       = step / dist
-            self.cmd_x += dx * ratio
-            self.cmd_y += dy * ratio
-            self.cmd_z += dz * ratio
-
-    def _publish(self, x: float, y: float, z: float, quat=None):
-        msg = PoseStamped()
-        msg.header.stamp    = self.get_clock().now().to_msg()
-        msg.header.frame_id = 'map'
-        msg.pose.position.x = x
-        msg.pose.position.y = y
-        msg.pose.position.z = z
-        if quat is not None:
-            msg.pose.orientation.x = quat[0]
-            msg.pose.orientation.y = quat[1]
-            msg.pose.orientation.z = quat[2]
-            msg.pose.orientation.w = quat[3]
-        else:
-            msg.pose.orientation = self.local_pose.pose.orientation
-        self.setpoint_pub.publish(msg)
+    def callback_pose(self, msg: PoseStamped):
+        self.current_pose = np.array([
+            msg.pose.position.x,
+            msg.pose.position.y,
+            msg.pose.position.z,
+        ])
+        if self.initial_pos is None and self.state == 'Launch':
+            self.initial_pos = self.current_pose.copy()
+            self.get_logger().info(
+                f'Initial position captured: {self.initial_pos}'
+            )
 
     # ── Control loop ──────────────────────────────────────────────────────────
 
-    def _tick(self):
-        if self.state in (self.IDLE, self.DONE):
+    def control_loop(self):
+        if self.state == 'Idle' or self.state == 'Done':
+            return
+        if self.current_pose is None or self.initial_pos is None:
             return
 
-        if not self._pose_valid():
-            self.get_logger().warn(
-                'Waiting for valid pose (Vicon / camera odometry).',
-                throttle_duration_sec=2.0,
-            )
-            return
+        if self.state == 'Launch':
+            target = self.initial_pos + np.array([0.0, 0.0, HOVER_HEIGHT])
+            self.publish_setpoint(target)
+            if self.reached(target):
+                self._build_waypoints()
+                self.state = 'Mission'
+                self.get_logger().info('Hover reached – starting square mission.')
 
-        p = self.local_pose.pose.position
-
-        # ── TAKEOFF ──────────────────────────────────────────────────────────
-        if self.state == self.TAKEOFF:
-            if self.takeoff_x is None:
-                self.takeoff_x = p.x
-                self.takeoff_y = p.y
-                self.hover_z   = p.z + HOVER_HEIGHT
-                self.cmd_x, self.cmd_y, self.cmd_z = p.x, p.y, p.z
-                self.get_logger().info(
-                    f'Take-off captured: ({self.takeoff_x:.2f}, {self.takeoff_y:.2f}, '
-                    f'{p.z:.2f}) → hover z={self.hover_z:.2f} m'
-                )
-
-            self._step_cmd_toward(self.takeoff_x, self.takeoff_y, self.hover_z)
-            self._publish(self.cmd_x, self.cmd_y, self.cmd_z)
-
-            if self._dist3(self.takeoff_x, self.takeoff_y, self.hover_z) < WAYPOINT_RADIUS:
-                # Snap initial yaw from take-off position toward centre
-                self.get_logger().info('Hover altitude reached – entering square mission.')
-                self._snap_yaw_from(self.takeoff_x, self.takeoff_y)
-                self.state = self.MISSION
-
-        # ── MISSION: visit 4 corners ──────────────────────────────────────────
-        elif self.state == self.MISSION:
-            dx, dy = SQUARE_CORNERS[self.wp_index]
-            tx = self.takeoff_x + dx
-            ty = self.takeoff_y + dy
-            tz = self.hover_z
-
-            self._step_cmd_toward(tx, ty, tz)
-            self._publish(self.cmd_x, self.cmd_y, self.cmd_z, quat=self.edge_yaw_quat)
-
-            dist = self._dist3(tx, ty, tz)
+        elif self.state == 'Mission':
+            target = self.waypoints[self.wp_index]
+            yaw    = self.yaws[self.wp_index]
+            self.publish_setpoint(target, yaw=yaw)
             self.get_logger().info(
-                f'Corner {self.wp_index + 1}/{len(SQUARE_CORNERS)} '
-                f'target=({tx:.2f}, {ty:.2f}, {tz:.2f})  dist={dist:.3f} m',
+                f'WP {self.wp_index + 1}/{len(self.waypoints)} '
+                f'target={target}  dist={np.linalg.norm(self.current_pose - target):.3f} m',
                 throttle_duration_sec=1.0,
             )
-
-            if dist < WAYPOINT_RADIUS:
-                # Snap yaw from the corner we just reached (for the next leg)
-                self._snap_yaw_from(tx, ty)
+            if self.reached(target):
+                self.get_logger().info(f'Reached waypoint {self.wp_index + 1}.')
                 self.wp_index += 1
+                if self.wp_index >= len(self.waypoints):
+                    self.state = 'Return'
+                    self.get_logger().info('All waypoints done – returning to origin.')
 
-                if self.wp_index >= len(SQUARE_CORNERS):
-                    self.lap += 1
-                    self.wp_index = 0
-                    if self.lap >= TOTAL_LAPS:
-                        self.get_logger().info(
-                            f'Lap {self.lap}/{TOTAL_LAPS} complete – returning to origin.'
-                        )
-                        self.state = self.RETURN
-                    else:
-                        self.get_logger().info(
-                            f'Lap {self.lap}/{TOTAL_LAPS} complete – starting next lap.'
-                        )
-                else:
-                    self.get_logger().info(
-                        f'Arrived at corner {self.wp_index - 1} '
-                        f'(lap {self.lap + 1}/{TOTAL_LAPS}).'
-                    )
+        elif self.state == 'Return':
+            target = self.initial_pos + np.array([0.0, 0.0, HOVER_HEIGHT])
+            self.publish_setpoint(target)
+            if self.reached(target):
+                self.state = 'Land'
+                self.get_logger().info('At origin – landing.')
 
-        # ── RETURN to take-off XY ─────────────────────────────────────────────
-        elif self.state == self.RETURN:
-            tx, ty, tz = self.takeoff_x, self.takeoff_y, self.hover_z
-            self._step_cmd_toward(tx, ty, tz)
-            self._publish(self.cmd_x, self.cmd_y, self.cmd_z, quat=self.edge_yaw_quat)
-
-            dist = self._dist3(tx, ty, tz)
-            self.get_logger().info(
-                f'Returning to origin  dist={dist:.3f} m',
-                throttle_duration_sec=1.0,
-            )
-
-            if dist < WAYPOINT_RADIUS:
-                self.get_logger().info('Returned to origin – beginning landing.')
-                self.state = self.LAND
-
-        # ── LAND ─────────────────────────────────────────────────────────────
-        elif self.state == self.LAND:
+        elif self.state == 'Land':
             if self.landing_z is None:
-                self.landing_z = p.z
-
+                self.landing_z = self.current_pose[2]
             self.landing_z = max(self.landing_z - LAND_STEP, -0.05)
-            self._publish(self.takeoff_x, self.takeoff_y, self.landing_z)
-
+            self.publish_setpoint(
+                np.array([self.initial_pos[0], self.initial_pos[1], self.landing_z])
+            )
             if self.landing_z <= -0.05:
-                self.get_logger().info('Landing complete. Mission DONE.')
-                self.state = self.DONE
+                self.get_logger().info('Landed. Mission done.')
+                self.state = 'Done'
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _build_waypoints(self):
+        """Build the flat waypoint list and precompute per-leg yaws.
+
+        Yaw for each leg = right-hand perpendicular of the travel direction,
+        which points inward (toward the square interior) for clockwise flight.
+        Formula: travel dir (tdx, tdy) → inward yaw = atan2(-tdx, tdy)
+
+        Headings per leg for the standard 2×2 m square:
+          approach  (0,0)→(-1, 0): yaw =  90° (facing +y, into square)
+          left edge (-1,0)→(-1,+2): yaw =   0° (facing +x)   ← 90° snap at corner 0
+          top  edge (-1,2)→(+1,+2): yaw = -90° (facing -y)
+          right edge(+1,2)→(+1, 0): yaw = 180° (facing -x)
+        """
+        self.waypoints = []
+        self.yaws      = []
+
+        prev = self.initial_pos[:2]               # start from take-off XY
+        for dx, dy in CORNER_OFFSETS:
+            wp  = self.initial_pos + np.array([dx, dy, HOVER_HEIGHT])
+            cur = self.initial_pos[:2] + np.array([dx, dy])
+
+            # Normalised travel direction for this leg
+            tvec = cur - prev
+            tvec = tvec / np.linalg.norm(tvec)
+            tdx, tdy = tvec
+
+            # Inward yaw = right-hand perpendicular of travel direction
+            yaw = math.atan2(-tdx, tdy)
+
+            self.waypoints.append(wp)
+            self.yaws.append(yaw)
+            prev = cur
+
+        self.get_logger().info(
+            f'Waypoints built ({len(self.waypoints)} total):\n' +
+            '\n'.join(
+                f'  [{i}] {wp}  yaw={math.degrees(y):.1f}°'
+                for i, (wp, y) in enumerate(zip(self.waypoints, self.yaws))
+            )
+        )
+
+    def reached(self, target):
+        return np.linalg.norm(self.current_pose - target) < WAYPOINT_RADIUS
+
+    def publish_setpoint(self, position, yaw=None):
+        msg = PoseStamped()
+        msg.header.stamp    = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'map'
+        msg.pose.position.x = float(position[0])
+        msg.pose.position.y = float(position[1])
+        msg.pose.position.z = float(position[2])
+        if yaw is not None:
+            msg.pose.orientation.z = math.sin(yaw / 2.0)
+            msg.pose.orientation.w = math.cos(yaw / 2.0)
+        self.pub_setpoint.publish(msg)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
