@@ -109,8 +109,8 @@ class VoxelmapImproved(Node):
         self.declare_parameter('max_z',            10)
         
         # Confidence Tuning Parameters
-        self.declare_parameter('prob_hit',         0.55) # Default was 0.70; lowered to 0.60 to require more consistent hits
-        self.declare_parameter('prob_miss',        0.55) # Default 0.40
+        self.declare_parameter('prob_hit',         0.5) # Default was 0.70; lowered to 0.60 to require more consistent hits
+        self.declare_parameter('prob_miss',        0.25) # Default 0.40
         self.declare_parameter('occupancy_thresh', 0.55) # Lowered from 0.70 → 0.55 so peripheral/sparser voxels are not silently dropped
 
         self.voxel_size       = self.get_parameter('voxel_size').value
