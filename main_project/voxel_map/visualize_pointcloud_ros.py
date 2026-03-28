@@ -13,6 +13,7 @@ import pathlib
 import struct
 import threading
 
+import torch
 import numpy as np
 
 import matplotlib
@@ -201,12 +202,12 @@ class PointCloudFusionVisualizer(Node):
         if not points:
             return
 
-        # Transform to global frame
-        pts = np.array(points, dtype=np.float64)
+        # Transform to global frame using PyTorch on CUDA
+        pts = torch.tensor(points, dtype=torch.float64, device='cuda')
         q = _quat_mul(np.array([ori.x, ori.y, ori.z, ori.w]), _Q_CAM_TO_BODY)
         trans_arr = np.array([pos.x, pos.y, pos.z])
 
-        qx, qy, qz, qw = q
+        qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
         vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
 
         tx = 2 * (qy * vz - qz * vy)
@@ -221,7 +222,9 @@ class PointCloudFusionVisualizer(Node):
         pts[:, 1] += qw * ty + cy + trans_arr[1]
         pts[:, 2] += qw * tz + cz + trans_arr[2]
 
-        global_batch = [tuple(row) for row in pts]
+        # Sync back to host
+        pts_cpu = pts.cpu().numpy()
+        global_batch = [tuple(row) for row in pts_cpu]
 
         with self._lock:
             remaining_cap = self.max_points - len(self._all_points)
