@@ -321,7 +321,7 @@ class VoxelMapVisualizer(Node):
                 sliders=sliders,
                 scene=dict(
                     xaxis_title='X (m)',
-                    yaxis_title='Y (m)',
+                    yaxis_titggVle='Y (m)',
                     zaxis_title='Z (m)',
                     aspectmode='data'
                 ),
