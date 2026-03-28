@@ -8,6 +8,7 @@ using octomap-python.
 
 import math
 import struct
+import torch
 import numpy as np
 import octomap
 import message_filters
@@ -178,11 +179,11 @@ class VoxelmapImproved(Node):
         # q_cam_to_world = q_drone_to_world * q_cam_to_body
         q = _quat_mul(q, _Q_CAM_TO_BODY)
 
-        pts = np.array(points_to_process, dtype=np.float64)
+        pts = torch.tensor(points_to_process, dtype=torch.float64, device='cuda')
         if len(pts) == 0:
             return
 
-        qx, qy, qz, qw = q
+        qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
         vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
 
         tx = 2 * (qy * vz - qz * vy)
@@ -198,9 +199,9 @@ class VoxelmapImproved(Node):
         pts[:, 2] += qw * tz + cz + trans[2]
 
         valid_z = (pts[:, 2] >= self.min_z) & (pts[:, 2] <= self.max_z)
-        global_points = pts[valid_z]
+        global_points_cuda = pts[valid_z]
 
-        if len(global_points) == 0:
+        if len(global_points_cuda) == 0:
             self.get_logger().warn(
                 f'All {len(pts)} points filtered by Z range [{self.min_z}, {self.max_z}]. '
                 f'Drone Z = {trans[2]:.2f}m. Check min_z/max_z params.',
@@ -208,9 +209,9 @@ class VoxelmapImproved(Node):
             )
             return
 
-        # Ensure C-contiguous memory layout — boolean-indexed numpy arrays are
-        # non-contiguous views, which can silently fail inside octomap's C extension.
-        global_points = np.ascontiguousarray(global_points)
+        # Move back to CPU and ensure C-contiguous memory layout.
+        # non-contiguous views can silently fail inside octomap's C extension.
+        global_points = np.ascontiguousarray(global_points_cuda.cpu().numpy())
         trans = np.ascontiguousarray(trans)
 
         # Bug 2 fix: pass max_range=-1 (no limit) because points are already

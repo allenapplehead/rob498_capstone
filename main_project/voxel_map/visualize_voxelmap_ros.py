@@ -16,6 +16,7 @@ from mpl_toolkits.mplot3d import Axes3D
 import pathlib
 import sys
 
+import torch
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
@@ -137,35 +138,65 @@ class VoxelMapVisualizer(Node):
         Each voxel is rendered as an axis-aligned cube of side length `vs`.
         Returns (x, y, z, i, j, k, intensity) lists for go.Mesh3d.
         """
+        if not voxels:
+            return [], [], [], [], [], [], []
+            
+        # Convert voxels to GPU tensor
+        v_tensor = torch.tensor(voxels, dtype=torch.float32, device='cuda') # (N, 4)
+        N = v_tensor.shape[0]
+
         h = vs / 2.0
-        # 8 corner offsets (local coords relative to voxel centre)
-        offsets = [
-            (-h, -h, -h), (+h, -h, -h), (+h, +h, -h), (-h, +h, -h),  # bottom ring
-            (-h, -h, +h), (+h, -h, +h), (+h, +h, +h), (-h, +h, +h),  # top ring
-        ]
-        # 12 triangles covering all 6 faces
-        local_tri = [
-            (0, 1, 2), (0, 2, 3),  # bottom  (-Z)
-            (4, 7, 6), (4, 6, 5),  # top     (+Z)
-            (0, 5, 1), (0, 4, 5),  # front   (-Y)
-            (2, 6, 7), (2, 7, 3),  # back    (+Y)
-            (0, 3, 7), (0, 7, 4),  # left    (-X)
-            (1, 5, 6), (1, 6, 2),  # right   (+X)
-        ]
-        ax, ay, az, ai, aj, ak, aint = [], [], [], [], [], [], []
-        for v in voxels:
-            cx, cy, cz, prob = v[0], v[1], v[2], v[3]
-            base = len(ax)
-            for ox, oy, oz in offsets:
-                ax.append(cx + ox)
-                ay.append(cy + oy)
-                az.append(cz + oz)
-                aint.append(prob)
-            for fi, fj, fk in local_tri:
-                ai.append(base + fi)
-                aj.append(base + fj)
-                ak.append(base + fk)
-        return ax, ay, az, ai, aj, ak, aint
+        # 8 corners
+        offsets = torch.tensor([
+            [-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h],
+            [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]
+        ], dtype=torch.float32, device='cuda') # (8, 3)
+
+        # 12 triangles
+        local_tri = torch.tensor([
+            [0, 1, 2], [0, 2, 3],
+            [4, 7, 6], [4, 6, 5],
+            [0, 5, 1], [0, 4, 5],
+            [2, 6, 7], [2, 7, 3],
+            [0, 3, 7], [0, 7, 4],
+            [1, 5, 6], [1, 6, 2]
+        ], dtype=torch.int32, device='cuda') # (12, 3)
+
+        cx = v_tensor[:, 0]
+        cy = v_tensor[:, 1]
+        cz = v_tensor[:, 2]
+        prob = v_tensor[:, 3]
+
+        # Interleave centers (each center repeated 8 times consecutively)
+        cx_exp = cx.repeat_interleave(8)
+        cy_exp = cy.repeat_interleave(8)
+        cz_exp = cz.repeat_interleave(8)
+        aint_exp = prob.repeat_interleave(8)
+
+        # Tile offsets (entire offset array repeated N times)
+        ox_exp = offsets[:, 0].repeat(N)
+        oy_exp = offsets[:, 1].repeat(N)
+        oz_exp = offsets[:, 2].repeat(N)
+
+        ax = cx_exp + ox_exp
+        ay = cy_exp + oy_exp
+        az = cz_exp + oz_exp
+
+        # Indices
+        bases = torch.arange(N, dtype=torch.int32, device='cuda') * 8
+        bases_exp = bases.repeat_interleave(12)
+
+        fi_exp = local_tri[:, 0].repeat(N)
+        fj_exp = local_tri[:, 1].repeat(N)
+        fk_exp = local_tri[:, 2].repeat(N)
+
+        ai = bases_exp + fi_exp
+        aj = bases_exp + fj_exp
+        ak = bases_exp + fk_exp
+
+        return (ax.cpu().tolist(), ay.cpu().tolist(), az.cpu().tolist(),
+                ai.cpu().tolist(), aj.cpu().tolist(), ak.cpu().tolist(),
+                aint_exp.cpu().tolist())
 
     def save_plot(self):
         if not hasattr(self, 'all_voxels') or not self.all_voxels:
