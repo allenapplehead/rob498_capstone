@@ -20,6 +20,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 
+import message_filters
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
@@ -141,7 +143,6 @@ class PointCloudFusionVisualizer(Node):
         self.get_logger().info(f'PointCloud Visualizer started (stride={self.stride}, max_points={self.max_points}).')
         self.get_logger().info('Accumulating fused points... (Press Ctrl+C to save the map!)')
 
-        self._pending_points = []
         self._all_points = []
         self.trajectory = []   # list of (x, y, z, qx, qy, qz, qw)
         self._lock = threading.Lock()
@@ -152,13 +153,14 @@ class PointCloudFusionVisualizer(Node):
             depth=10
         )
 
-        self.create_subscription(PointCloud2, '/points2', self._cloud_cb, qos_profile)
-        self.create_subscription(Odometry, '/camera/pose/sample', self._pose_cb, qos_profile)
-
-    def _cloud_cb(self, msg: PointCloud2):
-        points = list(_iter_xyz(msg, stride=self.stride, max_range=self.max_range))
-        with self._lock:
-            self._pending_points = points  # replace, not extend — avoids mixing points from different poses
+        # Use ApproximateTimeSynchronizer to pair each cloud with its closest
+        # pose by header.stamp, eliminating the ghost-copy temporal mismatch.
+        cloud_sub = message_filters.Subscriber(self, PointCloud2, '/stereo/points', qos_profile=qos_profile)
+        pose_sub  = message_filters.Subscriber(self, Odometry,    '/camera/pose/sample', qos_profile=qos_profile)
+        self._sync = message_filters.ApproximateTimeSynchronizer(
+            [cloud_sub, pose_sub], queue_size=10, slop=0.1
+        )
+        self._sync.registerCallback(self._synced_cb)
 
     @staticmethod
     def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
@@ -177,26 +179,24 @@ class PointCloudFusionVisualizer(Node):
         q_drone = np.array([p[3], p[4], p[5], p[6]])
         return _quat_mul(q_drone, _Q_CAM_TO_BODY)
 
-    def _pose_cb(self, msg: Odometry):
-        pos = msg.pose.pose.position
-        ori = msg.pose.pose.orientation
+    def _synced_cb(self, cloud_msg: PointCloud2, odom_msg: Odometry):
+        """Called only when a cloud and pose are matched by timestamp (within slop)."""
+        pos = odom_msg.pose.pose.position
+        ori = odom_msg.pose.pose.orientation
 
-        # Always record the trajectory pose
+        # Record trajectory
         self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
 
         with self._lock:
-            if not self._pending_points:
-                return
-            points_to_transform = list(self._pending_points)
-            self._pending_points = []
-
-            # Check capacity
             if len(self._all_points) >= self.max_points:
                 return
 
-        # Transform to global frame using fast numpy vectorization
-        pts = np.array(points_to_transform, dtype=np.float64)
-        # Compose drone quaternion with camera-to-body extrinsic (matches pc_to_voxel.py)
+        points = list(_iter_xyz(cloud_msg, stride=self.stride, max_range=self.max_range))
+        if not points:
+            return
+
+        # Transform to global frame
+        pts = np.array(points, dtype=np.float64)
         q = _quat_mul(np.array([ori.x, ori.y, ori.z, ori.w]), _Q_CAM_TO_BODY)
         trans_arr = np.array([pos.x, pos.y, pos.z])
 
@@ -222,7 +222,7 @@ class PointCloudFusionVisualizer(Node):
             self._all_points.extend(global_batch[:remaining_cap])
 
         self.get_logger().info(
-            f'Fusion status: {len(self._all_points)} points, {len(self.trajectory)} trajectory poses.',
+            f'Fusion: {len(self._all_points)} pts, {len(self.trajectory)} poses.',
             throttle_duration_sec=2.0
         )
 
