@@ -2,17 +2,23 @@
 """
 yolo_zmq_detector.py
 =====================
-Laptop-side pipeline: receive stereo frames over ZMQ → YOLO World 3-D
-detection → send semantic map back to the drone.
+Laptop-side ROS2 node: subscribes to stereo depth topics produced by
+zmq_foundation_stereo_node.py, runs YOLO World 3-D detection, and sends
+the semantic map back to the drone over ZMQ.
+
+Subscribed topics (published by zmq_foundation_stereo_node.py):
+    /camera/left/image_rect   (sensor_msgs/Image)
+    /stereo/depth             (sensor_msgs/Image, 32FC1 metres)
+    /camera/pose/sample       (nav_msgs/Odometry)
 
 All detection logic lives in yolo_3d_core.py.
 
 Usage:
     # Full pipeline:
-    python3 yolo_zmq_detector.py --host <drone_ip> --classes "person bottle" --show
+    ros2 run jinglers yolo_zmq_detector.py --return-host <drone_ip> --classes "person bottle" --show
 
     # Test mode (no send-back):
-    python3 yolo_zmq_detector.py --host <drone_ip> --no-send --show
+    ros2 run jinglers yolo_zmq_detector.py --no-send --show
 """
 
 import argparse
@@ -20,9 +26,12 @@ import sys
 import os
 
 import cv2
-import msgpack
 import numpy as np
-import zmq
+import rclpy
+from rclpy.node import Node
+from sensor_msgs.msg import Image
+from nav_msgs.msg import Odometry
+import message_filters
 import matplotlib.pyplot as plt
 from scipy.spatial.transform import Rotation as R
 
@@ -33,19 +42,51 @@ from yolo_3d_core import (  # noqa: E402
     load_model,
     run_yolo_and_estimate,
     draw_detections,
-    disparity_colormap,
-    decode_image,
-    decode_disparity,
+    depth_colormap,
+    FOCAL_LENGTH_X,
+    BASELINE,
 )
 from semantic_map_sender import SemanticMapSender  # noqa: E402
 
+
+# ---------------------------------------------------------------------------
+# Image decoding helper (no cv_bridge)
+# ---------------------------------------------------------------------------
+
+def imgmsg_to_cv2(msg: Image) -> np.ndarray:
+    """Convert sensor_msgs/Image to numpy array (no cv_bridge dependency)."""
+    encoding = msg.encoding.lower()
+    if encoding in ("bgr8", "8uc3"):
+        return np.frombuffer(msg.data, dtype=np.uint8).reshape(
+            (msg.height, msg.width, 3)
+        ).copy()
+    elif encoding == "rgb8":
+        img = np.frombuffer(msg.data, dtype=np.uint8).reshape(
+            (msg.height, msg.width, 3)
+        )
+        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    elif encoding in ("mono8", "8uc1"):
+        return np.frombuffer(msg.data, dtype=np.uint8).reshape(
+            (msg.height, msg.width)
+        ).copy()
+    elif encoding == "32fc1":
+        return np.frombuffer(msg.data, dtype=np.float32).reshape(
+            (msg.height, msg.width)
+        ).copy()
+    else:
+        raise ValueError(f"Unsupported image encoding: {msg.encoding}")
+
+
+# ---------------------------------------------------------------------------
+# Track
+# ---------------------------------------------------------------------------
 
 class Track:
     def __init__(self, label: str, x: float, y: float, z: float, ts: float):
         self.label = label
         self.history = [(x, y, z, ts)]
         self.confirmed = False
-        
+
         # EMA smoothed state
         self.kf_x = x
         self.kf_y = y
@@ -57,298 +98,375 @@ class Track:
         self.history.append((x, y, z, ts))
         if len(self.history) > 100:
             self.history.pop(0)
-            
+
         self.last_ts = ts
         if ts - self.history[0][3] > 2.0:
             self.confirmed = True
-            
+
         # Exponential Moving Average for pose stability
         self.kf_x = self.alpha * x + (1.0 - self.alpha) * self.kf_x
         self.kf_y = self.alpha * y + (1.0 - self.alpha) * self.kf_y
         self.kf_z = self.alpha * z + (1.0 - self.alpha) * self.kf_z
 
 
+# ---------------------------------------------------------------------------
+# ROS2 node
+# ---------------------------------------------------------------------------
+
+class YoloDetectorNode(Node):
+    def __init__(
+        self,
+        model_path: str,
+        classes: list[str],
+        conf: float,
+        show: bool,
+        send: bool,
+        return_host: str,
+        return_port: int,
+        sync_slop: float,
+        queue_size: int,
+        n_max: int,
+    ) -> None:
+        super().__init__("yolo_zmq_detector")
+
+        # -- Model -----------------------------------------------------------
+        self._model = load_model(model_path, classes)
+        self.get_logger().info(f"Detecting: {list(self._model.names.values())}")
+
+        self._conf   = conf
+        self._show   = show
+        self._n_max  = n_max
+        self._received = 0
+
+        # -- Tracking state --------------------------------------------------
+        self._tracks: list[Track] = []
+        self._traj_x: list[float] = []
+        self._traj_y: list[float] = []
+        self._map_bounds: dict | None = None
+
+        # -- BEV visualisation -----------------------------------------------
+        if show:
+            plt.ion()
+            self._fig    = plt.figure("BEV World Map")
+            self._ax_bev = self._fig.add_subplot(111)
+
+        # -- Semantic map sender ---------------------------------------------
+        self._sender: SemanticMapSender | None = None
+        if send:
+            self._sender = SemanticMapSender(host=return_host, port=return_port)
+            self.get_logger().info(
+                f"SemanticMapSender → tcp://{return_host}:{return_port}"
+            )
+
+        # -- Subscriptions + synchroniser ------------------------------------
+        self._sub_left  = message_filters.Subscriber(
+            self, Image, "/camera/left/image_rect"
+        )
+        self._sub_depth = message_filters.Subscriber(
+            self, Image, "/stereo/depth"
+        )
+        self._sub_pose  = message_filters.Subscriber(
+            self, Odometry, "/camera/pose/sample"
+        )
+
+        self._sync = message_filters.ApproximateTimeSynchronizer(
+            [self._sub_left, self._sub_depth, self._sub_pose],
+            queue_size=queue_size,
+            slop=sync_slop,
+        )
+        self._sync.registerCallback(self._detection_cb)
+
+        self.get_logger().info(
+            "Subscribed to /camera/left/image_rect, /stereo/depth, /camera/pose/sample"
+        )
+
+    # ------------------------------------------------------------------
+
+    def _detection_cb(
+        self,
+        left_msg:  Image,
+        depth_msg: Image,
+        pose_msg:  Odometry,
+    ) -> None:
+        # Optional frame limit
+        if self._n_max > 0 and self._received >= self._n_max:
+            self.get_logger().info(f"Done — processed {self._received} frame(s).")
+            rclpy.shutdown()
+            return
+
+        sec     = left_msg.header.stamp.sec
+        nanosec = left_msg.header.stamp.nanosec
+        curr_time = sec + nanosec * 1e-9
+
+        try:
+            cam_img = imgmsg_to_cv2(left_msg)
+            depth   = imgmsg_to_cv2(depth_msg)   # float32 metres, shape (H, W)
+        except Exception as exc:
+            self.get_logger().warn(f"Image decode error: {exc}")
+            return
+
+        # Resize depth to match image if scale was applied during inference
+        if cam_img.shape[:2] != depth.shape[:2]:
+            depth = cv2.resize(
+                depth, (cam_img.shape[1], cam_img.shape[0]),
+                interpolation=cv2.INTER_NEAREST,
+            )
+
+        # Convert depth (metres) → disparity (pixels) for yolo_3d_core API
+        depth_nonzero = np.where(depth > 0, depth, np.inf)
+        fake_disp = FOCAL_LENGTH_X * BASELINE / depth_nonzero
+        fake_disp[~np.isfinite(fake_disp)] = 0.0
+
+        # YOLO World + 3-D estimation
+        detections = run_yolo_and_estimate(cam_img, fake_disp, self._model, self._conf)
+
+        # --- Transform detected objects to World Frame ---
+        p  = pose_msg.pose.pose.position
+        q  = pose_msg.pose.pose.orientation
+        p_cam   = np.array([p.x, p.y, p.z])
+        rot_cam = R.from_quat([q.x, q.y, q.z, q.w])
+
+        # Initialise map limits on first pose
+        if self._map_bounds is None:
+            self._map_bounds = {
+                "xmin": p_cam[0] - 5.0,
+                "xmax": p_cam[0] + 5.0,
+                "ymin": p_cam[1] - 5.0,
+                "ymax": p_cam[1] + 5.0,
+            }
+
+        if not self._traj_x or np.hypot(
+            p_cam[0] - self._traj_x[-1], p_cam[1] - self._traj_y[-1]
+        ) > 0.05:
+            self._traj_x.append(p_cam[0])
+            self._traj_y.append(p_cam[1])
+
+        for det in detections:
+            # Optical frame (+X right, +Y down, +Z forward) →
+            # body frame (+X forward, +Y left, +Z up)
+            p_obj_body  = np.array([det["Z"], -det["X"], -det["Y"]])
+            p_obj_world = rot_cam.apply(p_obj_body) + p_cam
+            det["X_w"] = -float(p_obj_world[0])  # flip to match MAVROS frame
+            det["Y_w"] = -float(p_obj_world[1])
+            det["Z_w"] =  float(p_obj_world[2])
+
+            # Expand global bounds
+            self._map_bounds["xmin"] = min(self._map_bounds["xmin"], det["X_w"] - 2.0)
+            self._map_bounds["xmax"] = max(self._map_bounds["xmax"], det["X_w"] + 2.0)
+            self._map_bounds["ymin"] = min(self._map_bounds["ymin"], det["Y_w"] - 2.0)
+            self._map_bounds["ymax"] = max(self._map_bounds["ymax"], det["Y_w"] + 2.0)
+
+        # --- Track Association: Greedy Bipartite Matching ---
+        distances = []
+        for d_idx, det in enumerate(detections):
+            for t_idx, t in enumerate(self._tracks):
+                if t.label == det["label_class"]:
+                    dist = np.sqrt(
+                        (det["X_w"] - t.kf_x) ** 2 +
+                        (det["Y_w"] - t.kf_y) ** 2 +
+                        (det["Z_w"] - t.kf_z) ** 2
+                    )
+                    if dist < 2.0:
+                        distances.append((dist, d_idx, t_idx))
+
+        distances.sort(key=lambda x: x[0])
+
+        matched_d_idxs: set[int] = set()
+        matched_t_idxs: set[int] = set()
+
+        for dist, d_idx, t_idx in distances:
+            if d_idx not in matched_d_idxs and t_idx not in matched_t_idxs:
+                matched_d_idxs.add(d_idx)
+                matched_t_idxs.add(t_idx)
+                det = detections[d_idx]
+                self._tracks[t_idx].update(det["X_w"], det["Y_w"], det["Z_w"], curr_time)
+
+        # Spawn new tracks for unmatched detections (with 3-D NMS)
+        for d_idx, det in enumerate(detections):
+            if d_idx not in matched_d_idxs:
+                too_close = any(
+                    t.label == det["label_class"] and
+                    np.sqrt(
+                        (det["X_w"] - t.kf_x) ** 2 +
+                        (det["Y_w"] - t.kf_y) ** 2 +
+                        (det["Z_w"] - t.kf_z) ** 2
+                    ) < 2.0
+                    for t in self._tracks
+                )
+                if not too_close:
+                    self._tracks.append(
+                        Track(det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time)
+                    )
+
+        # Merge duplicate tracks that drift too close
+        merged: list[Track] = []
+        for t in self._tracks:
+            did_merge = False
+            for mt in merged:
+                if t.label == mt.label:
+                    dist = np.sqrt(
+                        (t.kf_x - mt.kf_x) ** 2 +
+                        (t.kf_y - mt.kf_y) ** 2 +
+                        (t.kf_z - mt.kf_z) ** 2
+                    )
+                    if dist < 2.0:
+                        mt.kf_x = (mt.kf_x + t.kf_x) / 2.0
+                        mt.kf_y = (mt.kf_y + t.kf_y) / 2.0
+                        mt.kf_z = (mt.kf_z + t.kf_z) / 2.0
+                        if t.history[0][3] < mt.history[0][3]:
+                            mt.history.insert(0, t.history[0])
+                        mt.last_ts  = max(mt.last_ts, t.last_ts)
+                        mt.confirmed = mt.confirmed or t.confirmed
+                        did_merge = True
+                        break
+            if not did_merge:
+                merged.append(t)
+        self._tracks = merged
+
+        # Prune unconfirmed ghost tracks unseen for 1.0 second
+        self._tracks = [
+            t for t in self._tracks
+            if t.confirmed or (curr_time - t.last_ts < 1.0)
+        ]
+
+        self._received += 1
+
+        confirmed_tracks = [t for t in self._tracks if t.confirmed]
+        self.get_logger().info(
+            f"[{self._received:>6}] ts={sec}_{nanosec:09d} | "
+            f"pose=({p_cam[0]:+.2f},{p_cam[1]:+.2f},{p_cam[2]:+.2f}) | "
+            f"{len(detections)} det(s) → {len(confirmed_tracks)} confirmed"
+        )
+        for i, t in enumerate(confirmed_tracks):
+            self.get_logger().info(
+                f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m"
+            )
+
+        # Send semantic map
+        if self._sender is not None and detections:
+            self._sender.send(
+                {det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]]
+                 for det in detections}
+            )
+
+        # Visualisation
+        if self._show:
+            annotated  = draw_detections(cam_img, detections)
+            depth_bgr  = depth_colormap(depth, (annotated.shape[1], annotated.shape[0]))
+            cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, depth_bgr]))
+
+            # BEV world map
+            ax = self._ax_bev
+            ax.cla()
+            ax.set_title("BEV World Map (X-Y)")
+            ax.set_xlabel("X (m)")
+            ax.set_ylabel("Y (m)")
+
+            if self._traj_x:
+                ax.plot(self._traj_x, self._traj_y, "r-", alpha=0.5, label="Drone Trajectory")
+
+            fwd_world = rot_cam.apply(np.array([1.0, 0.0, 0.0]))
+            mag = 0.5
+            ax.arrow(
+                p_cam[0], p_cam[1],
+                fwd_world[0] * mag, fwd_world[1] * mag,
+                head_width=0.3, head_length=0.3, fc="r", ec="r",
+                zorder=5, label="Current Drone",
+            )
+            ax.scatter(p_cam[0], p_cam[1], c="k", marker="o", s=20, zorder=6)
+
+            for t in self._tracks:
+                if t.confirmed:
+                    ax.scatter(t.kf_x, t.kf_y, c="b", marker="s", s=80, zorder=4)
+                    ax.text(t.kf_x, t.kf_y + 0.1, t.label,
+                            size=10, weight="bold", color="blue", ha="center")
+                else:
+                    ax.scatter(t.kf_x, t.kf_y, c="gray", marker="o", s=30,
+                               alpha=0.5, zorder=3)
+
+            ax.legend(loc="lower left", prop={"size": 8})
+            ax.grid(True)
+
+            if self._map_bounds and self._traj_x:
+                self._map_bounds["xmin"] = min(self._map_bounds["xmin"], min(self._traj_x) - 2.0)
+                self._map_bounds["xmax"] = max(self._map_bounds["xmax"], max(self._traj_x) + 2.0)
+                self._map_bounds["ymin"] = min(self._map_bounds["ymin"], min(self._traj_y) - 2.0)
+                self._map_bounds["ymax"] = max(self._map_bounds["ymax"], max(self._traj_y) + 2.0)
+
+            if self._map_bounds:
+                ax.set_xlim([self._map_bounds["xmin"], self._map_bounds["xmax"]])
+                ax.set_ylim([self._map_bounds["ymin"], self._map_bounds["ymax"]])
+            ax.set_aspect("equal", adjustable="datalim")
+
+            plt.pause(0.001)
+
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                self.get_logger().info("User quit.")
+                rclpy.shutdown()
+
+    def destroy_node(self) -> None:
+        if self._sender is not None:
+            self._sender.close()
+        if self._show:
+            cv2.destroyAllWindows()
+        super().destroy_node()
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="ZMQ receiver + YOLO World 3-D object detector",
+        description="ROS2 YOLO World 3-D detector (subscribes to depth topics)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--host",        default="localhost",
-                   help="Drone / sender host to pull image frames from")
-    p.add_argument("--port",        type=int, default=5555,
-                   help="ZMQ PULL port (image stream from stream_synced_images.py)")
-    p.add_argument("--return-host", default=None,
-                   help="Host to push semantic maps to (default: same as --host)")
+    p.add_argument("--return-host", default="localhost",
+                   help="Host to push semantic maps to (drone IP)")
     p.add_argument("--return-port", type=int, default=5556,
                    help="ZMQ PUSH port for semantic map return channel")
     p.add_argument("--model",       default="yolov8s-worldv2.pt",
                    help="YOLO World model weights file")
     p.add_argument("--classes",     default="person bottle",
                    help="Space-separated list of classes to detect")
-    p.add_argument("--camera",      choices=["left", "right"], default="left",
-                   help="Which camera image to run YOLO on")
     p.add_argument("--conf",        type=float, default=0.1,
                    help="YOLO confidence threshold")
     p.add_argument("--show",        action="store_true",
-                   help="Display annotated images with OpenCV (requires display)")
+                   help="Display annotated images with OpenCV + BEV map")
     p.add_argument("--no-send",     action="store_true",
                    help="Disable sending semantic map back to drone")
     p.add_argument("--n",           type=int, default=0,
                    help="Process at most N frames then exit (0 = run forever)")
+    p.add_argument("--sync-slop",   type=float, default=0.05,
+                   help="ApproximateTimeSynchronizer slop (seconds)")
+    p.add_argument("--queue-size",  type=int, default=10,
+                   help="Subscriber queue size for time synchroniser")
     return p.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    return_host = args.return_host or args.host
 
-    # -- Model ---------------------------------------------------------------
-    model = load_model(args.model, args.classes.split())
-    print(f"Detecting: {list(model.names.values())}")
-
-    # -- Semantic map sender -------------------------------------------------
-    sender: SemanticMapSender | None = None
-    if not args.no_send:
-        sender = SemanticMapSender(host=return_host, port=args.return_port)
-        print(f"SemanticMapSender → tcp://{return_host}:{args.return_port}")
-
-    # -- Matplotlib Setup for World Frame BEV --
-    if args.show:
-        plt.ion()
-        fig = plt.figure("BEV World Map")
-        ax_bev = fig.add_subplot(111)
-        
-    # Tracking State
-    tracks = []
-    traj_x = []
-    traj_y = []
-    map_bounds = None
-
-    # -- ZMQ PULL ------------------------------------------------------------
-    ctx  = zmq.Context()
-    sock = ctx.socket(zmq.PULL)
-    sock.connect(f"tcp://{args.host}:{args.port}")
-    print(f"ZMQ PULL connected to tcp://{args.host}:{args.port}")
-    print("Waiting for frames…  (Ctrl-C to stop)\n")
-
-    received = 0
+    rclpy.init()
+    node = YoloDetectorNode(
+        model_path=args.model,
+        classes=args.classes.split(),
+        conf=args.conf,
+        show=args.show,
+        send=not args.no_send,
+        return_host=args.return_host,
+        return_port=args.return_port,
+        sync_slop=args.sync_slop,
+        queue_size=args.queue_size,
+        n_max=args.n,
+    )
     try:
-        while True:
-            if args.n > 0 and received >= args.n:
-                print(f"Done — processed {received} frame(s).")
-                break
-
-            frame        = msgpack.unpackb(sock.recv(), raw=False)
-            sec, nanosec = frame["ts"]
-            pose         = frame["pose"]
-            received    += 1
-
-            # Decode images
-            try:
-                left_img = decode_image(frame["left"])
-                right_img = decode_image(frame["right"])
-                disp_raw  = decode_disparity(frame)
-            except Exception as e:
-                print(f"  WARNING: image decode error: {e}", file=sys.stderr)
-                continue
-
-            # Pick camera; resize disparity if needed
-            cam_img = left_img if args.camera == "left" else right_img
-            if cam_img.shape[:2] != disp_raw.shape[:2]:
-                disp_raw = cv2.resize(
-                    disp_raw, (cam_img.shape[1], cam_img.shape[0]),
-                    interpolation=cv2.INTER_NEAREST,
-                )
-
-            # Detect + estimate
-            detections = run_yolo_and_estimate(cam_img, disp_raw, model, args.conf)
-
-            # --- Transform detected objects to World Frame ---
-            # pose has keys: x, y, z, qx, qy, qz, qw
-            p_cam = np.array([pose["x"], pose["y"], pose["z"]])
-            rot_cam = R.from_quat([pose["qx"], pose["qy"], pose["qz"], pose["qw"]])
-            
-            # Initialize map limits on the very first pose
-            if map_bounds is None:
-                map_bounds = {
-                    "xmin": p_cam[0] - 5.0, 
-                    "xmax": p_cam[0] + 5.0, 
-                    "ymin": p_cam[1] - 5.0, 
-                    "ymax": p_cam[1] + 5.0
-                }
-            
-            curr_time = sec + nanosec * 1e-9
-            
-            if True: # keep trajectory
-                if not traj_x or np.hypot(p_cam[0]-traj_x[-1], p_cam[1]-traj_y[-1]) > 0.05:
-                    traj_x.append(p_cam[0])
-                    traj_y.append(p_cam[1])
-
-            for det in detections:
-                # The detector returns points in standard optical frame: 
-                # +X is Right, +Y is Down, +Z is Forward
-                #
-                # The camera_pose_frame (ROS convention) expects:
-                # +X is Forward, +Y is Left, +Z is Up
-                p_obj_body = np.array([det["Z"], -det["X"], -det["Y"]])
-                p_obj_world = rot_cam.apply(p_obj_body) + p_cam
-                det["X_w"] = -float(p_obj_world[0])  # flip to match MAVROS frame (mirrors redirect_pose.py)
-                det["Y_w"] = -float(p_obj_world[1])
-                det["Z_w"] =  float(p_obj_world[2])
-                
-                # Expand global bounds dynamically
-                map_bounds["xmin"] = min(map_bounds["xmin"], det["X_w"] - 2.0)
-                map_bounds["xmax"] = max(map_bounds["xmax"], det["X_w"] + 2.0)
-                map_bounds["ymin"] = min(map_bounds["ymin"], det["Y_w"] - 2.0)
-                map_bounds["ymax"] = max(map_bounds["ymax"], det["Y_w"] + 2.0)
-                
-                # -------------------------------------------------------------
-                # Track Association: Greedy Bipartite Matching
-                # -------------------------------------------------------------
-            distances = []
-            for d_idx, det in enumerate(detections):
-                # We use the smoothed kf_x state for robust matching
-                for t_idx, t in enumerate(tracks):
-                    if t.label == det["label_class"]:
-                        dist = np.sqrt((det["X_w"] - t.kf_x)**2 + (det["Y_w"] - t.kf_y)**2 + (det["Z_w"] - t.kf_z)**2)
-                        if dist < 2.0:  # Increased match tolerance to 2.0m for noise
-                            distances.append((dist, d_idx, t_idx))
-            
-            distances.sort(key=lambda x: x[0])  # Sort by closest first
-            
-            matched_d_idxs = set()
-            matched_t_idxs = set()
-            
-            # Map detections to unique tracks
-            for dist, d_idx, t_idx in distances:
-                if d_idx not in matched_d_idxs and t_idx not in matched_t_idxs:
-                    matched_d_idxs.add(d_idx)
-                    matched_t_idxs.add(t_idx)
-                    det = detections[d_idx]
-                    tracks[t_idx].update(det["X_w"], det["Y_w"], det["Z_w"], curr_time)
-            
-            # Spawn new tracks for completely unmatched detections (with 3D NMS)
-            for d_idx, det in enumerate(detections):
-                if d_idx not in matched_d_idxs:
-                    # 3D NMS check: is this detection super close to an existing track anyway?
-                    # (this happens when YOLO outputs 2 boxes for 1 object in the exact same frame)
-                    too_close = False
-                    for t in tracks:
-                        if t.label == det["label_class"]:
-                            dist = np.sqrt((det["X_w"] - t.kf_x)**2 + (det["Y_w"] - t.kf_y)**2 + (det["Z_w"] - t.kf_z)**2)
-                            if dist < 2.0:
-                                too_close = True
-                                break
-                    if not too_close:
-                        tracks.append(Track(det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time))
-
-            # Glob (Merge) any duplicate tracks that drift too close to each other
-            merged_tracks = []
-            for t in tracks:
-                merged = False
-                for mt in merged_tracks:
-                    if t.label == mt.label:
-                        dist = np.sqrt((t.kf_x - mt.kf_x)**2 + (t.kf_y - mt.kf_y)**2 + (t.kf_z - mt.kf_z)**2)
-                        if dist < 2.0:  # 2.0 meter merge radius
-                            # Blend their states
-                            mt.kf_x = (mt.kf_x + t.kf_x) / 2.0
-                            mt.kf_y = (mt.kf_y + t.kf_y) / 2.0
-                            mt.kf_z = (mt.kf_z + t.kf_z) / 2.0
-                            if t.history[0][3] < mt.history[0][3]: # keep earliest first_seen
-                                mt.history.insert(0, t.history[0])
-                            mt.last_ts = max(mt.last_ts, t.last_ts)
-                            # Or operator for confirmed state
-                            mt.confirmed = mt.confirmed or t.confirmed
-                            merged = True
-                            break
-                if not merged:
-                    merged_tracks.append(t)
-            tracks = merged_tracks
-
-            # Prune unconfirmed ghost tracks unseen for 1.0 second
-            alive_tracks = []
-            for t in tracks:
-                if t.confirmed or (curr_time - t.last_ts < 1.0):
-                    alive_tracks.append(t)
-            tracks = alive_tracks
-            
-            # Print
-            confirmed_tracks = [t for t in tracks if t.confirmed]
-            print(
-                f"[{received:>6}] ts={sec}_{nanosec:09d} | "
-                f"pose=({pose['x']:+.2f},{pose['y']:+.2f},{pose['z']:+.2f}) | "
-                f"{len(detections)} detection(s) -> {len(confirmed_tracks)} Confirmed Tracks"
-            )
-            for i, t in enumerate(confirmed_tracks):
-                print(f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m")
-
-            # Send semantic map
-            if sender is not None and detections:
-                sender.send({det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]]
-                             for det in detections})
-
-            # Display
-            if args.show:
-                annotated = draw_detections(cam_img, detections)
-                disp_bgr  = disparity_colormap(disp_raw, (annotated.shape[1], annotated.shape[0]))
-                cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, disp_bgr]))
-                
-                # Plot world frame BEV
-                ax_bev.cla()
-                ax_bev.set_title("BEV World Map (X-Y)")
-                ax_bev.set_xlabel("X (m)")
-                ax_bev.set_ylabel("Y (m)")
-                
-                # Plot camera trajectory
-                if traj_x:
-                    ax_bev.plot(traj_x, traj_y, 'r-', alpha=0.5, label='Drone Trajectory')
-                
-                # Plot current drone pose as a rotated arrow
-                # Flipping the arrow 180 degrees per request (+X in camera body frame)
-                fwd_world = rot_cam.apply(np.array([1.0, 0.0, 0.0]))
-                mag = 0.5  # half-meter arrow length
-                ax_bev.arrow(p_cam[0], p_cam[1], fwd_world[0]*mag, fwd_world[1]*mag, 
-                             head_width=0.3, head_length=0.3, fc='r', ec='r', zorder=5, label='Current Drone')
-                ax_bev.scatter(p_cam[0], p_cam[1], c='k', marker='o', s=20, zorder=6) # Center dot
-                
-                # Plot tracks
-                for t in tracks:
-                    if t.confirmed:
-                        ax_bev.scatter(t.kf_x, t.kf_y, c='b', marker='s', s=80, zorder=4)
-                        ax_bev.text(t.kf_x, t.kf_y + 0.1, f"{t.label}", size=10, weight='bold', color='blue', ha='center')
-                    else:
-                        ax_bev.scatter(t.kf_x, t.kf_y, c='gray', marker='o', s=30, alpha=0.5, zorder=3)
-                
-                ax_bev.legend(loc='lower left', prop={'size': 8})
-                ax_bev.grid(True)
-                
-                # Expand limits to include drone trajectory
-                if traj_x:
-                    map_bounds["xmin"] = min(map_bounds["xmin"], min(traj_x) - 2.0)
-                    map_bounds["xmax"] = max(map_bounds["xmax"], max(traj_x) + 2.0)
-                    map_bounds["ymin"] = min(map_bounds["ymin"], min(traj_y) - 2.0)
-                    map_bounds["ymax"] = max(map_bounds["ymax"], max(traj_y) + 2.0)
-                
-                # Show full global map
-                ax_bev.set_xlim([map_bounds["xmin"], map_bounds["xmax"]])
-                ax_bev.set_ylim([map_bounds["ymin"], map_bounds["ymax"]])
-                ax_bev.set_aspect('equal', adjustable='datalim')
-                
-                plt.pause(0.001)
-
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    print("User quit.")
-                    break
-
+        rclpy.spin(node)
     except KeyboardInterrupt:
-        print(f"\nInterrupted — processed {received} frame(s).")
+        print(f"\nInterrupted — processed {node._received} frame(s).")
     finally:
-        sock.close()
-        ctx.term()
-        if sender is not None:
-            sender.close()
-        if args.show:
-            cv2.destroyAllWindows()
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 if __name__ == "__main__":
