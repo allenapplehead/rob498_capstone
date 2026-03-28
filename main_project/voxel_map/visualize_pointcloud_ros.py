@@ -352,10 +352,9 @@ class PointCloudFusionVisualizer(Node):
         if not points:
             return
 
-        # Transform to global frame using PyTorch on CUDA
-        pts = torch.tensor(points, dtype=torch.float64, device='cuda')
-        q = _quat_mul(np.array([ori.x, ori.y, ori.z, ori.w]), _Q_CAM_TO_BODY)
-        trans_arr = np.array([pos.x, pos.y, pos.z])
+        # Transform to global frame
+        pts = np.array(points, dtype=np.float64)
+        q = _quat_mul(q_drone, _Q_CAM_TO_BODY)
 
         qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
         vx, vy, vz = pts[:, 0], pts[:, 1], pts[:, 2]
