@@ -97,7 +97,7 @@ class VoxelmapImproved(Node):
     def __init__(self):
         super().__init__('voxelmap_improved')
 
-        self.declare_parameter('voxel_size',       0.25)
+        self.declare_parameter('voxel_size',       0.20)
         #self.declare_parameter('input_topic',      '/points2')
         self.declare_parameter('input_topic',      '/stereo/points')
         self.declare_parameter('min_range',        0.5)
@@ -108,10 +108,10 @@ class VoxelmapImproved(Node):
         self.declare_parameter('min_z',            -10)
         self.declare_parameter('max_z',            10)
         
-        # Confidence Tuning Parameters
-        self.declare_parameter('prob_hit',         0.7) # Default was 0.70; lowered to 0.60 to require more consistent hits
-        self.declare_parameter('prob_miss',        0.35) # Default 0.40
-        self.declare_parameter('occupancy_thresh', 0.65) # Lowered from 0.70 → 0.55 so peripheral/sparser voxels are not silently dropped
+        # Confidence Tuning Parameters (High Definition & Aggressive Clearing)
+        self.declare_parameter('prob_hit',         0.85) # Small voxels see fewer points; hits must be stronger
+        self.declare_parameter('prob_miss',        0.45) # Aggressively clear dynamic/noisy points
+        self.declare_parameter('occupancy_thresh', 0.60) # Require a solid consensus to publish
 
         self.voxel_size       = self.get_parameter('voxel_size').value
         input_topic           = self.get_parameter('input_topic').value
