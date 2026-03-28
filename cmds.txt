@@ -27,3 +27,34 @@ ros2 run jinglers fake_environment.py
 ros2 run jinglers fast_motion_planner.py --ros-args -p safety_margin:=0.2 -p voxel_size:=0.1 -p planning_bounds:="[-0.5, 4.0, -0.5, 4.0, 0.0, 2.5]"
 # on mobaxterm or any other ssh client with X server, on drone:
 ros2 run jinglers llm_agent_node.py --ros-args -p planning_bounds:="[-0.5, 4.0, -0.5, 4.0, 0.0, 2.5]"
+
+
+
+# full run
+# integration test with fake voxel map
+# make sure to position the drone in the start zone before starting nodes, camera should be pointing directly at the obstacles/objects ~ 1m away
+
+on drone:
+camera shit:
+ros2 run jinglers redirect_pose.py
+ros2 launch realsense2_camera rs_launch.py
+ros2 launch t265_depth t265_depth.launch.py param_file_path:=$(ros2 pkg prefix t265_depth)/share/t265_depth/cfg/half_res.yaml
+ros2 launch jinglers mavros.launch.py gcs_url:=udp://@10.42.0.108:1455
+
+actual nodes:
+ros2 run jinglers semantic_map_bridge.py
+ros2 run jinglers stream_synced_images.py
+ros2 run jinglers fake_voxel_map.py
+ros2 run jinglers fast_motion_planner.py --ros-args -p safety_margin:=0.2 -p voxel_size:=0.1 -p planning_bounds:="[-1.5, 1.5, 0.0, 2.5, 0.0, 2.5]"
+
+run the llm agent in an ssh client with display forwarding + X server
+ros2 run jinglers llm_agent_node.py -p planning_bounds:="[-1.5, 1.5, 0.0, 2.5, 0.0, 2.5]"
+
+on laptop:
+python3 networking/yolo_zmq_detector.py --host 192.168.191.99 --classes "umbrella box" --show
+
+finally back on drone, run this when ready to fly
+mission node:
+ros2 run jinglers square_mission_node.py
+mission start command:
+ros2 service call /square_mission/start std_srvs/srv/Trigger

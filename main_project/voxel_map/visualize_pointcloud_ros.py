@@ -12,6 +12,7 @@ import math
 import pathlib
 import struct
 import threading
+import time
 
 import torch
 import numpy as np
@@ -20,8 +21,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
-
-import message_filters
 
 import rclpy
 from rclpy.node import Node
@@ -49,6 +48,39 @@ def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         aw*bz + ax*by - ay*bx + az*bw,
         aw*bw - ax*bx - ay*by - az*bz,
     ])
+
+
+def _quat_slerp(q0: np.ndarray, q1: np.ndarray, t: float) -> np.ndarray:
+    q0 = q0 / np.linalg.norm(q0)
+    q1 = q1 / np.linalg.norm(q1)
+    dot = float(np.dot(q0, q1))
+    if dot < 0.0:
+        q1 = -q1
+        dot = -dot
+
+    dot = max(min(dot, 1.0), -1.0)
+    if dot > 0.9995:
+        q = q0 + t * (q1 - q0)
+        return q / np.linalg.norm(q)
+
+    theta_0 = math.acos(dot)
+    sin_theta_0 = math.sin(theta_0)
+    theta = theta_0 * t
+    s0 = math.sin(theta_0 - theta) / sin_theta_0
+    s1 = math.sin(theta) / sin_theta_0
+    return s0 * q0 + s1 * q1
+
+
+def _stamp_to_sec(stamp) -> float:
+    return float(stamp.sec) + 1e-9 * float(stamp.nanosec)
+
+
+def _quat_angle_rad(q0: np.ndarray, q1: np.ndarray) -> float:
+    q0 = q0 / np.linalg.norm(q0)
+    q1 = q1 / np.linalg.norm(q1)
+    dot = float(np.dot(q0, q1))
+    dot = max(min(abs(dot), 1.0), -1.0)
+    return 2.0 * math.acos(dot)
 
 
 def q_rotate(q, v):
@@ -134,19 +166,51 @@ class PointCloudFusionVisualizer(Node):
         self.declare_parameter('output_file', 'pointcloud_fusion.png')
         self.declare_parameter('stride', 40)  # Take 1 in every 20 points
         self.declare_parameter('max_points', 400000)
-        self.declare_parameter('max_range', 2.0)  # Sensor-frame radial cutoff (metres)
+        self.declare_parameter('max_range', 1.5)  # Sensor-frame radial cutoff (metres)
+        self.declare_parameter('pose_buffer_size', 200)
+        self.declare_parameter('max_pose_interp_gap', 0.15)
+        self.declare_parameter('max_pose_extrapolation', 0.05)
+        self.declare_parameter('use_nearest_pose_fallback', True)
+        self.declare_parameter('max_pose_nearest_age', 0.10)
+        self.declare_parameter('max_fallback_angular_speed_deg', 100.0)
         
         self.output_file = self.get_parameter('output_file').value
         self.stride      = self.get_parameter('stride').value
         self.max_points  = self.get_parameter('max_points').value
         self.max_range   = self.get_parameter('max_range').value
+        self.pose_buffer_size = int(self.get_parameter('pose_buffer_size').value)
+        self.max_pose_interp_gap = float(self.get_parameter('max_pose_interp_gap').value)
+        self.max_pose_extrapolation = float(self.get_parameter('max_pose_extrapolation').value)
+        self.use_nearest_pose_fallback = bool(self.get_parameter('use_nearest_pose_fallback').value)
+        self.max_pose_nearest_age = float(self.get_parameter('max_pose_nearest_age').value)
+        self.max_fallback_angular_speed_deg = float(self.get_parameter('max_fallback_angular_speed_deg').value)
+
+        if self.pose_buffer_size < 2:
+            self.pose_buffer_size = 200
+        if self.max_pose_interp_gap <= 0.0:
+            self.max_pose_interp_gap = 0.15
+        if self.max_pose_extrapolation < 0.0:
+            self.max_pose_extrapolation = 0.05
+        if self.max_pose_nearest_age < 0.0:
+            self.max_pose_nearest_age = 0.10
+        if self.max_fallback_angular_speed_deg <= 0.0:
+            self.max_fallback_angular_speed_deg = 100.0
 
         self.get_logger().info(f'PointCloud Visualizer started (stride={self.stride}, max_points={self.max_points}).')
         self.get_logger().info('Accumulating fused points... (Press Ctrl+C to save the map!)')
 
         self._all_points = []
         self.trajectory = []   # list of (x, y, z, qx, qy, qz, qw)
+        self._pose_buffer = collections.deque(maxlen=self.pose_buffer_size)
         self._lock = threading.Lock()
+        self._pose_stats = {
+            'clouds': 0,
+            'interp': 0,
+            'extrap': 0,
+            'fallback': 0,
+            'dropped': 0,
+        }
+        self._pose_stats_last_t = time.monotonic()
 
         qos_profile = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -154,17 +218,8 @@ class PointCloudFusionVisualizer(Node):
             depth=10
         )
 
-        # Use ApproximateTimeSynchronizer to pair each cloud with its closest
-        # pose by header.stamp, eliminating the ghost-copy temporal mismatch.
-        cloud_sub = message_filters.Subscriber(self, PointCloud2, '/stereo/points', qos_profile=qos_profile)
-        pose_sub  = message_filters.Subscriber(self, Odometry,    '/camera/pose/sample', qos_profile=qos_profile)
-        self._sync = message_filters.ApproximateTimeSynchronizer(
-            [cloud_sub, pose_sub], queue_size=10, slop=0.1
-        )
-        self._sync.registerCallback(self._synced_cb)
-
-        # Separate subscription for trajectory — always recorded, independent of sync.
-        self.create_subscription(Odometry, '/camera/pose/sample', self._traj_cb, qos_profile)
+        self.create_subscription(PointCloud2, '/stereo/points', self._cloud_cb, qos_profile)
+        self.create_subscription(Odometry, '/camera/pose/sample', self._odom_cb, qos_profile)
 
     @staticmethod
     def _quat_rotate(qx, qy, qz, qw, vx, vy, vz):
@@ -183,16 +238,111 @@ class PointCloudFusionVisualizer(Node):
         q_drone = np.array([p[3], p[4], p[5], p[6]])
         return _quat_mul(q_drone, _Q_CAM_TO_BODY)
 
-    def _traj_cb(self, msg: Odometry):
-        """Always records every pose for the trajectory overlay."""
+    def _odom_cb(self, msg: Odometry):
         pos = msg.pose.pose.position
         ori = msg.pose.pose.orientation
+
+        q = np.array([ori.x, ori.y, ori.z, ori.w], dtype=np.float64)
+        q_norm = np.linalg.norm(q)
+        if q_norm <= 1e-12:
+            return
+        q /= q_norm
+
+        p = np.array([pos.x, pos.y, pos.z], dtype=np.float64)
+        t = _stamp_to_sec(msg.header.stamp)
+        self._pose_buffer.append((t, p, q))
         self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
 
-    def _synced_cb(self, cloud_msg: PointCloud2, odom_msg: Odometry):
-        """Called only when a cloud and pose are matched by timestamp (within slop)."""
-        pos = odom_msg.pose.pose.position
-        ori = odom_msg.pose.pose.orientation
+    def _interpolate_pose(self, cloud_t: float):
+        if len(self._pose_buffer) == 0:
+            return None
+
+        poses = list(self._pose_buffer)
+        first_t, first_pos, first_q = poses[0]
+        last_t, last_pos, last_q = poses[-1]
+
+        if cloud_t <= first_t:
+            if (first_t - cloud_t) <= self.max_pose_extrapolation:
+                return first_pos.copy(), first_q.copy(), 'extrap'
+            return None
+
+        if cloud_t >= last_t:
+            if (cloud_t - last_t) <= self.max_pose_extrapolation:
+                return last_pos.copy(), last_q.copy(), 'extrap'
+            return None
+
+        for i in range(len(poses) - 1):
+            t0, p0, q0 = poses[i]
+            t1, p1, q1 = poses[i + 1]
+            if t0 <= cloud_t <= t1:
+                dt = t1 - t0
+                if dt <= 0.0 or dt > self.max_pose_interp_gap:
+                    break
+                alpha = (cloud_t - t0) / dt if dt > 1e-12 else 0.0
+                pos = (1.0 - alpha) * p0 + alpha * p1
+                quat = _quat_slerp(q0, q1, alpha)
+                return pos, quat, 'interp'
+
+        if self.use_nearest_pose_fallback:
+            return self._nearest_pose(cloud_t)
+        return None
+
+    def _nearest_pose(self, cloud_t: float):
+        if len(self._pose_buffer) == 0:
+            return None
+
+        poses = list(self._pose_buffer)
+        times = [p[0] for p in poses]
+        idx = int(np.argmin(np.abs(np.array(times) - cloud_t)))
+
+        t_best, p_best, q_best = poses[idx]
+        if abs(t_best - cloud_t) > self.max_pose_nearest_age:
+            return None
+
+        if len(poses) > 1:
+            if idx == 0:
+                n_idx = 1
+            elif idx == len(poses) - 1:
+                n_idx = len(poses) - 2
+            else:
+                prev_dt = abs(poses[idx - 1][0] - t_best)
+                next_dt = abs(poses[idx + 1][0] - t_best)
+                n_idx = idx - 1 if prev_dt <= next_dt else idx + 1
+
+            t_n, _, q_n = poses[n_idx]
+            dt = abs(t_n - t_best)
+            if dt > 1e-6:
+                ang_speed_deg = math.degrees(_quat_angle_rad(q_best, q_n) / dt)
+                if ang_speed_deg > self.max_fallback_angular_speed_deg:
+                    return None
+
+        return p_best.copy(), q_best.copy(), 'fallback'
+
+    def _maybe_log_pose_stats(self):
+        now = time.monotonic()
+        if now - self._pose_stats_last_t < 2.0:
+            return
+
+        s = self._pose_stats
+        self.get_logger().info(
+            'Pose match stats: '
+            f"clouds={s['clouds']} interp={s['interp']} extrap={s['extrap']} "
+            f"fallback={s['fallback']} dropped={s['dropped']}",
+            throttle_duration_sec=1.0,
+        )
+        self._pose_stats_last_t = now
+
+    def _cloud_cb(self, cloud_msg: PointCloud2):
+        self._pose_stats['clouds'] += 1
+        interp = self._interpolate_pose(_stamp_to_sec(cloud_msg.header.stamp))
+        if interp is None:
+            self._pose_stats['dropped'] += 1
+            self._maybe_log_pose_stats()
+            return
+
+        trans_arr, q_drone, mode = interp
+        self._pose_stats[mode] += 1
+        self._maybe_log_pose_stats()
 
         with self._lock:
             if len(self._all_points) >= self.max_points:
