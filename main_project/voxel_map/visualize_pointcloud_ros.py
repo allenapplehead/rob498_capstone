@@ -131,8 +131,8 @@ class PointCloudFusionVisualizer(Node):
         super().__init__('pointcloud_fusion_visualizer')
         
         self.declare_parameter('output_file', 'pointcloud_fusion.png')
-        self.declare_parameter('stride', 10)  # Take 1 in every 20 points
-        self.declare_parameter('max_points', 200000)
+        self.declare_parameter('stride', 40)  # Take 1 in every 20 points
+        self.declare_parameter('max_points', 400000)
         self.declare_parameter('max_range', 2.0)  # Sensor-frame radial cutoff (metres)
         
         self.output_file = self.get_parameter('output_file').value
