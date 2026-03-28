@@ -28,7 +28,7 @@ class VoxelMapVisualizer(Node):
         super().__init__('voxel_map_visualizer')
         self.declare_parameter('output_file', 'rosbag_voxelmap.png')
         self.output_file = self.get_parameter('output_file').value
-        self.declare_parameter('voxel_size', 0.1)
+        self.declare_parameter('voxel_size', 0.25)
         self.voxel_size = self.get_parameter('voxel_size').value
 
         self.get_logger().info(
