@@ -5,7 +5,7 @@ Shared library for YOLO World + stereo 3-D pose estimation.
 
 Imported by:
   - yolo_3d_standalone.py   (offline test with local image files)
-  - yolo_zmq_detector.py    (live ZMQ pipeline from drone)
+  - yolo_zmq_detector.py    (live pipeline from drone)
 
 T265 camera constants are sourced from cfg/half_res.yaml (K1, T vector).
 """
@@ -94,7 +94,7 @@ def run_yolo_and_estimate(
     """
     if image.ndim == 2:
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-        
+
     results = model.predict(image, conf=conf, verbose=False)
     detections = []
     h_d, w_d = disparity.shape[:2]
@@ -228,6 +228,25 @@ def disparity_colormap(disp: np.ndarray, target_size: tuple | None = None) -> np
     """Normalise a float32 disparity map and return a Turbo-colourmap BGR image."""
     u8 = cv2.normalize(disp, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
     bgr = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
+    if target_size is not None:
+        bgr = cv2.resize(bgr, target_size)
+    return bgr
+
+
+def depth_colormap(depth: np.ndarray, target_size: tuple | None = None) -> np.ndarray:
+    """Normalise a float32 depth map (metres) and return a Turbo-colourmap BGR image.
+
+    Zero values are treated as invalid and rendered black.
+    """
+    valid = depth > 0
+    norm = np.zeros_like(depth, dtype=np.uint8)
+    if valid.any():
+        mn = float(depth[valid].min())
+        mx = float(depth[valid].max())
+        rng = mx - mn if mx > mn else 1e-6
+        norm[valid] = ((depth[valid] - mn) / rng * 255).clip(0, 255).astype(np.uint8)
+    bgr = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
+    bgr[~valid] = 0
     if target_size is not None:
         bgr = cv2.resize(bgr, target_size)
     return bgr

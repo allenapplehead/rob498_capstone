@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """
-ROS2 node that streams time-synced rectified stereo images, disparity, and
-camera pose over ZMQ (PUSH socket) using msgpack serialisation.
+ROS2 node that streams time-synced rectified stereo images and camera pose
+over ZMQ (PUSH socket) using msgpack serialisation.
+
+Disparity is no longer sent — it is computed on the laptop using Foundation
+Stereo (zmq_foundation_stereo_node.py).
 
 Wire format (msgpack dict per frame):
   {
-    "ts":                   [sec: int, nanosec: int],
-    "pose":                 {"x","y","z","qx","qy","qz","qw"},  # latest /camera/pose/sample
-    "left":                 <bytes: JPEG>,
-    "right":                <bytes: JPEG>,
-    "disparity":            <bytes: zlib-compressed float32 little-endian array>,
-    "disparity_shape":      [height: int, width: int],
-    "disparity_compressed": True,
+    "ts":    [sec: int, nanosec: int],
+    "pose":  {"x","y","z","qx","qy","qz","qw"},  # latest /camera/pose/sample
+    "left":  <bytes: JPEG>,
+    "right": <bytes: JPEG>,
   }
-
-  The float32 disparity preserves metric values for accurate 3-D estimation.
 
 Usage (inside Docker / ROS2 environment):
     ros2 run jinglers stream_synced_images.py --host 0.0.0.0 --port 5555
@@ -24,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import zlib
 
 import cv2
 import msgpack
@@ -59,23 +56,10 @@ def imgmsg_to_cv2(msg: Image) -> np.ndarray:
         raise ValueError(f"Unsupported encoding: {msg.encoding}")
 
 
-def encode_disparity_compressed(img: np.ndarray) -> tuple[bytes, list[int]]:
-    """zlib-compress disparity as float32 bytes; return (compressed_bytes, [h, w])."""
-    arr = img.astype(np.float32)
-    return zlib.compress(arr.tobytes(), level=1), list(arr.shape[:2])
-
-
 def encode_jpeg(img: np.ndarray, quality: int) -> bytes:
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError("JPEG encoding failed")
-    return buf.tobytes()
-
-
-def encode_png(img: np.ndarray) -> bytes:
-    ok, buf = cv2.imencode(".png", img)
-    if not ok:
-        raise RuntimeError("PNG encoding failed")
     return buf.tobytes()
 
 
@@ -88,7 +72,6 @@ class StreamSyncedImages(Node):
         self,
         left_topic: str,
         right_topic: str,
-        disparity_topic: str,
         pose_topic: str,
         zmq_host: str,
         zmq_port: int,
@@ -118,20 +101,19 @@ class StreamSyncedImages(Node):
         self._sock.bind(f"tcp://{zmq_host}:{zmq_port}")
         self.get_logger().info(f"ZMQ PUSH socket bound to tcp://{zmq_host}:{zmq_port}")
 
-        # Subscribe to pose topic with ALL possible QoS profiles 
+        # Subscribe to pose topic with ALL possible QoS profiles
         # (ROS 2 quietly drops messages if the subscriber QoS is less reliable than the publisher, or mismatched durability)
         from rclpy.qos import qos_profile_sensor_data, qos_profile_system_default
         self.create_subscription(Odometry, pose_topic, self._pose_cb, 10)
         self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_sensor_data)
         self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_system_default)
 
-        # Image subscribers + approx-time sync
+        # Image subscribers + approx-time sync (left + right only; no disparity)
         self._sub_left  = message_filters.Subscriber(self, Image, left_topic)
         self._sub_right = message_filters.Subscriber(self, Image, right_topic)
-        self._sub_disp  = message_filters.Subscriber(self, Image, disparity_topic)
 
         self._sync = message_filters.ApproximateTimeSynchronizer(
-            [self._sub_left, self._sub_right, self._sub_disp],
+            [self._sub_left, self._sub_right],
             queue_size=30,
             slop=max_sync_slop_s,
         )
@@ -139,10 +121,9 @@ class StreamSyncedImages(Node):
 
         self.get_logger().info(
             f"Streaming from:\n"
-            f"  left:      {left_topic}\n"
-            f"  right:     {right_topic}\n"
-            f"  disparity: {disparity_topic}\n"
-            f"  pose:      {pose_topic}"
+            f"  left:  {left_topic}\n"
+            f"  right: {right_topic}\n"
+            f"  pose:  {pose_topic}"
         )
 
     # ------------------------------------------------------------------
@@ -163,7 +144,6 @@ class StreamSyncedImages(Node):
         self,
         left_msg:  Image,
         right_msg: Image,
-        disp_msg:  Image,
     ) -> None:
         self._sync_count += 1
         if self._sync_count % self._subsample != 0:
@@ -174,24 +154,18 @@ class StreamSyncedImages(Node):
         try:
             left_cv  = imgmsg_to_cv2(left_msg)
             right_cv = imgmsg_to_cv2(right_msg)
-            disp_cv  = imgmsg_to_cv2(disp_msg)
         except Exception as e:
             self.get_logger().error(f"Image conversion error: {e}")
             return
 
-        # Encode
-        left_bytes              = encode_jpeg(left_cv,  self.jpeg_quality)
-        right_bytes             = encode_jpeg(right_cv, self.jpeg_quality)
-        disp_bytes, disp_shape  = encode_disparity_compressed(disp_cv)
+        left_bytes  = encode_jpeg(left_cv,  self.jpeg_quality)
+        right_bytes = encode_jpeg(right_cv, self.jpeg_quality)
 
         payload = {
-            "ts":                   [ts.sec, ts.nanosec],
-            "pose":                 self._latest_pose.copy(),
-            "left":                 left_bytes,
-            "right":                right_bytes,
-            "disparity":            disp_bytes,
-            "disparity_shape":      disp_shape,
-            "disparity_compressed": True,
+            "ts":   [ts.sec, ts.nanosec],
+            "pose": self._latest_pose.copy(),
+            "left": left_bytes,
+            "right": right_bytes,
         }
 
         try:
@@ -217,14 +191,13 @@ class StreamSyncedImages(Node):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Stream time-synced stereo + disparity + pose over ZMQ.",
+        description="Stream time-synced stereo images + pose over ZMQ.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--host",     default="0.0.0.0",           help="ZMQ bind host")
     parser.add_argument("--port",     type=int, default=5555,       help="ZMQ port")
     parser.add_argument("--left",     default="/camera/fisheye1/image_raw/rectified")
     parser.add_argument("--right",    default="/camera/fisheye2/image_raw/rectified")
-    parser.add_argument("--disparity",default="/disparity")
     parser.add_argument("--pose",     default="/camera/pose/sample", help="Odometry pose topic")
     parser.add_argument("--jpeg-quality", type=int, default=80,     help="JPEG quality 1-100")
     parser.add_argument("--slop",     type=float, default=0.01,     help="Sync slop (seconds)")
@@ -238,7 +211,6 @@ def main() -> None:
     node = StreamSyncedImages(
         left_topic=args.left,
         right_topic=args.right,
-        disparity_topic=args.disparity,
         pose_topic=args.pose,
         zmq_host=args.host,
         zmq_port=args.port,

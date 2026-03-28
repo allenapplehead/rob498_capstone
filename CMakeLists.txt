@@ -66,6 +66,7 @@ install(PROGRAMS
   networking/semantic_map_bridge.py
   networking/yolo_zmq_detector.py
   networking/yolo_3d_standalone.py
+  networking/zmq_foundation_stereo_node.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
