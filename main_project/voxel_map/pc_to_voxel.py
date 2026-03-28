@@ -6,11 +6,11 @@ ROS2 node that converts an incoming PointCloud2 into a 3-D voxel occupancy map
 using octomap-python.
 """
 
-import threading
 import math
 import struct
 import numpy as np
 import octomap
+import message_filters
 
 import rclpy
 from rclpy.node import Node
@@ -132,17 +132,21 @@ class VoxelmapImproved(Node):
         self.octree.setProbMiss(self.prob_miss)
         self.octree.setOccupancyThres(self.occupancy_thresh)  # Bug 4 fix: sync internal threshold with publisher filter
 
-        self._pending_points = []
-        self._lock = threading.Lock()
-
         qos_sensor = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
 
-        self.create_subscription(PointCloud2, input_topic, self._cloud_cb, qos_sensor)
-        self.create_subscription(Odometry, '/camera/pose/sample', self._pose_cb, qos_sensor)
+        # Use ApproximateTimeSynchronizer to pair each cloud with its
+        # closest-in-time pose — eliminates the arrival-order temporal mismatch
+        # that caused the same physical point to be transformed with the wrong pose.
+        cloud_sub = message_filters.Subscriber(self, PointCloud2, input_topic,             qos_profile=qos_sensor)
+        pose_sub  = message_filters.Subscriber(self, Odometry,    '/camera/pose/sample',   qos_profile=qos_sensor)
+        self._sync = message_filters.ApproximateTimeSynchronizer(
+            [cloud_sub, pose_sub], queue_size=10, slop=0.1
+        )
+        self._sync.registerCallback(self._synced_cb)
         
         self.pub_centres = self.create_publisher(PoseArray,     '/voxel_centres', 10)
         self.pub_grid    = self.create_publisher(OccupancyGrid, '/voxel_map',     10)
@@ -152,27 +156,19 @@ class VoxelmapImproved(Node):
             f'range={self.min_range:.1f}-{self.max_range:.1f}m)'
         )
 
-    def _cloud_cb(self, msg: PointCloud2):
-        #print("cloud_cb")
-        points = list(_iter_xyz(msg, min_range=self.min_range, max_range=self.max_range))
-        with self._lock:
-            self._pending_points.extend(points)
-
-    def _pose_cb(self, msg: Odometry):
+    def _synced_cb(self, cloud_msg: PointCloud2, odom_msg: Odometry):
         try:
-            self._pose_cb_impl(msg)
+            self._process(cloud_msg, odom_msg)
         except Exception as e:
-            self.get_logger().error(f'Exception in _pose_cb: {e}', throttle_duration_sec=1.0)
+            self.get_logger().error(f'Exception in _synced_cb: {e}', throttle_duration_sec=1.0)
 
-    def _pose_cb_impl(self, msg: Odometry):
-        with self._lock:
-            if not self._pending_points:
-                return
-            points_to_process = self._pending_points
-            self._pending_points = []
+    def _process(self, cloud_msg: PointCloud2, odom_msg: Odometry):
+        points_to_process = list(_iter_xyz(cloud_msg, min_range=self.min_range, max_range=self.max_range))
+        if not points_to_process:
+            return
 
-        pos = msg.pose.pose.position
-        ori = msg.pose.pose.orientation
+        pos = odom_msg.pose.pose.position
+        ori = odom_msg.pose.pose.orientation
 
         q = np.array([ori.x, ori.y, ori.z, ori.w])
         trans = np.array([pos.x, pos.y, pos.z])
