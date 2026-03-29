@@ -24,16 +24,24 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
-HOVER_HEIGHT    = 0.50
+HOVER_HEIGHT    = 0.4
 WAYPOINT_RADIUS = 0.20
 CONTROL_RATE_HZ = 20
 LAND_STEP       = 0.025
 
+# CORNER_OFFSETS = [
+#     (-1.0,  0.0),   # bottom-left
+#     (-1.0, +2.0),   # top-left
+#     (+1.0, +2.0),   # top-right
+#     (+1.0,  0.0),   # bottom-right
+# ] * 2               # two full laps
+
+
 CORNER_OFFSETS = [
-    (-1.0,  0.0),   # bottom-left
-    (-1.0, +2.0),   # top-left
-    (+1.0, +2.0),   # top-right
-    (+1.0,  0.0),   # bottom-right
+    (-0.25,  0.0),   # top-left
+    (-0.25, -0.5),   # bottom-left
+    (+0.25, -0.5),   # bottom-right
+    (+0.25,  0.0),   # top-right
 ] * 2               # two full laps
 
 
