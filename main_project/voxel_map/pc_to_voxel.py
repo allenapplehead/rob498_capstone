@@ -10,6 +10,7 @@ import math
 import collections
 import time
 import struct
+import threading
 import torch
 import numpy as np
 import octomap
@@ -17,6 +18,8 @@ import octomap
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 
 from geometry_msgs.msg import Pose, PoseArray
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -153,8 +156,8 @@ class VoxelmapImproved(Node):
         self.declare_parameter('prob_miss',        0.40)
         self.declare_parameter('occupancy_thresh', 0.60)
         self.declare_parameter('min_points_per_voxel', 3)
-        self.declare_parameter('pose_buffer_size', 200)
-        self.declare_parameter('max_pose_interp_gap', 0.15)
+        self.declare_parameter('pose_buffer_size', 1000)
+        self.declare_parameter('max_pose_interp_gap', 0.5)
         self.declare_parameter('max_pose_extrapolation', 0.05)
         self.declare_parameter('use_nearest_pose_fallback', True)
         self.declare_parameter('max_pose_nearest_age', 0.10)
@@ -186,8 +189,8 @@ class VoxelmapImproved(Node):
             self.min_points_per_voxel = 1
 
         if self.pose_buffer_size < 2:
-            self.get_logger().warn('pose_buffer_size must be >= 2; resetting to 200.')
-            self.pose_buffer_size = 200
+            self.get_logger().warn('pose_buffer_size must be >= 2; resetting to 1000.')
+            self.pose_buffer_size = 1000
 
         if self.max_pose_interp_gap <= 0.0:
             self.get_logger().warn('max_pose_interp_gap must be > 0; resetting to 0.15s.')
@@ -206,6 +209,11 @@ class VoxelmapImproved(Node):
             self.max_fallback_angular_speed_deg = 100.0
 
         self._pose_buffer = collections.deque(maxlen=self.pose_buffer_size)
+        self._pose_lock = threading.Lock()
+        
+        self.cloud_cbg = MutuallyExclusiveCallbackGroup()
+        self.odom_cbg = MutuallyExclusiveCallbackGroup()
+        
         self._pose_stats = {
             'clouds': 0,
             'interp': 0,
@@ -227,10 +235,16 @@ class VoxelmapImproved(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=10,
         )
+        
+        qos_odom = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=100,
+        )
 
         # Interpolate pose to each cloud timestamp to minimize rotational smearing.
-        self.create_subscription(PointCloud2, input_topic, self._cloud_cb, qos_sensor)
-        self.create_subscription(Odometry, '/camera/pose/sample', self._odom_cb, qos_sensor)
+        self.create_subscription(PointCloud2, input_topic, self._cloud_cb, qos_sensor, callback_group=self.cloud_cbg)
+        self.create_subscription(Odometry, '/camera/pose/sample', self._odom_cb, qos_odom, callback_group=self.odom_cbg)
         
         self.pub_centres = self.create_publisher(PoseArray,     '/voxel_centres', 10)
         self.pub_grid    = self.create_publisher(OccupancyGrid, '/voxel_map',     10)
@@ -288,13 +302,16 @@ class VoxelmapImproved(Node):
         trans = np.array([pos.x, pos.y, pos.z], dtype=np.float64)
         t = _stamp_to_sec(odom_msg.header.stamp)
         frame_id = odom_msg.header.frame_id or 'map'
-        self._pose_buffer.append((t, trans, q, frame_id))
+        
+        with self._pose_lock:
+            self._pose_buffer.append((t, trans, q, frame_id))
 
     def _interpolate_pose(self, cloud_t: float):
-        if len(self._pose_buffer) == 0:
-            return None
+        with self._pose_lock:
+            if len(self._pose_buffer) == 0:
+                return None
+            poses = list(self._pose_buffer)
 
-        poses = list(self._pose_buffer)
         first_t, first_pos, first_q, first_frame = poses[0]
         last_t, last_pos, last_q, last_frame = poses[-1]
 
@@ -329,10 +346,11 @@ class VoxelmapImproved(Node):
         return None
 
     def _nearest_pose(self, cloud_t: float):
-        if len(self._pose_buffer) == 0:
-            return None
+        with self._pose_lock:
+            if len(self._pose_buffer) == 0:
+                return None
+            poses = list(self._pose_buffer)
 
-        poses = list(self._pose_buffer)
         times = [p[0] for p in poses]
         idx = int(np.argmin(np.abs(np.array(times) - cloud_t)))
 
@@ -386,10 +404,26 @@ class VoxelmapImproved(Node):
             if interp is None:
                 self._pose_stats['dropped'] += 1
                 self._maybe_log_pose_stats()
-                self.get_logger().warn(
-                    'No valid pose (interpolated/fallback) for cloud timestamp; skipping cloud.',
-                    throttle_duration_sec=1.0,
-                )
+                
+                # Diagnostic logging for tracking down the race condition
+                with self._pose_lock:
+                    has_poses = len(self._pose_buffer) > 0
+                    if has_poses:
+                        buf_size = len(self._pose_buffer)
+                        first_t = self._pose_buffer[0][0]
+                        last_t = self._pose_buffer[-1][0]
+                
+                if has_poses:
+                    self.get_logger().warn(
+                        f"Pose match failed! cloud_t={cloud_t:.3f}. "
+                        f"Buffer size={buf_size}, range=[{first_t:.3f}, {last_t:.3f}]. "
+                        f"Diff_to_oldest={cloud_t - first_t:.3f}s. "
+                        f"Diff_to_newest={cloud_t - last_t:.3f}s.",
+                        throttle_duration_sec=1.0,
+                    )
+                else:
+                    self.get_logger().warn('No valid pose: _pose_buffer is empty.', throttle_duration_sec=1.0)
+                    
                 return
 
             trans, q_drone, frame_id, mode = interp
@@ -540,9 +574,15 @@ class VoxelmapImproved(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = VoxelmapImproved()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 if __name__ == '__main__':
     main()
