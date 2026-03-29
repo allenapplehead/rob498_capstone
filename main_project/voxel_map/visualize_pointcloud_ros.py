@@ -167,10 +167,10 @@ class PointCloudFusionVisualizer(Node):
         self.declare_parameter('max_points', 400000)
         self.declare_parameter('max_range', 1.5)  # Sensor-frame radial cutoff (metres)
         self.declare_parameter('pose_buffer_size', 200)
-        self.declare_parameter('max_pose_interp_gap', 0.15)
+        self.declare_parameter('max_pose_interp_gap', 0.25)
         self.declare_parameter('max_pose_extrapolation', 0.05)
         self.declare_parameter('use_nearest_pose_fallback', True)
-        self.declare_parameter('max_pose_nearest_age', 0.10)
+        self.declare_parameter('max_pose_nearest_age', 0.20)
         self.declare_parameter('max_fallback_angular_speed_deg', 100.0)
         
         self.output_file = self.get_parameter('output_file').value
