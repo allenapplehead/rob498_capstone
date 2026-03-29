@@ -133,7 +133,8 @@ class FlightNode(Node):
         self.get_logger().info(
             f'MISSION — {len(waypoints)} waypoints:\n' +
             '\n'.join(
-                f'  [{i}] ({x:.2f}, {y:.2f}, {z:.2f})  yaw={math.degrees(yaw):.1f}°'
+                f'  [{i}] ({x:.2f}, {y:.2f}, {z:.2f})  yaw={math.degrees(yaw):.1f}°' if yaw is not None else
+                f'  [{i}] ({x:.2f}, {y:.2f}, {z:.2f})  yaw=none'
                 for i, (x, y, z, yaw) in enumerate(waypoints)
             )
         )
@@ -194,7 +195,8 @@ class FlightNode(Node):
             dist = self._dist(x, y, z)
             self.get_logger().info(
                 f'WP {wp_index + 1}/{len(waypoints)} '
-                f'({x:.2f}, {y:.2f}, {z:.2f}) yaw={math.degrees(yaw):.1f}°  dist={dist:.3f} m',
+                f'({x:.2f}, {y:.2f}, {z:.2f}) yaw={math.degrees(yaw):.1f}° dist={dist:.3f} m' if yaw is not None else
+                f'({x:.2f}, {y:.2f}, {z:.2f}) dist={dist:.3f} m',
                 throttle_duration_sec=1.0,
             )
             if dist < WAYPOINT_RADIUS:
