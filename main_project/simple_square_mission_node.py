@@ -26,6 +26,7 @@ from geometry_msgs.msg import PoseStamped
 # ── Tuning ────────────────────────────────────────────────────────────────────
 HOVER_HEIGHT    = 0.4
 WAYPOINT_RADIUS = 0.20
+YAW_THRESHOLD   = 0.15  # radians (~9°) — must reach this yaw error before advancing
 CONTROL_RATE_HZ = 20
 LAND_STEP       = 0.025
 
@@ -164,6 +165,16 @@ class FlightNode(Node):
         p = pose.pose.position
         return math.sqrt((p.x - x)**2 + (p.y - y)**2 + (p.z - z)**2)
 
+    def _yaw_error(self, target_yaw: float) -> float:
+        """Absolute angular error (radians) between current drone yaw and target_yaw."""
+        pose = self._get_pose()
+        if pose is None:
+            return float('inf')
+        q = pose.pose.orientation
+        current_yaw = 2.0 * math.atan2(q.z, q.w)
+        err = (target_yaw - current_yaw + math.pi) % (2 * math.pi) - math.pi
+        return abs(err)
+
     def _tick(self):
         with self._lock:
             mode      = self._mode
@@ -193,10 +204,17 @@ class FlightNode(Node):
                 f'({x:.2f}, {y:.2f}, {z:.2f}) dist={dist:.3f} m',
                 throttle_duration_sec=1.0,
             )
-            if dist < WAYPOINT_RADIUS:
+            yaw_ok = (yaw is None) or (self._yaw_error(yaw) < YAW_THRESHOLD)
+            if dist < WAYPOINT_RADIUS and yaw_ok:
                 self.get_logger().info(f'Reached WP {wp_index + 1}.')
                 with self._lock:
                     self._wp_index += 1
+            elif dist < WAYPOINT_RADIUS and not yaw_ok:
+                self.get_logger().info(
+                    f'Position reached, waiting for yaw '
+                    f'(err={math.degrees(self._yaw_error(yaw)):.1f}°)',
+                    throttle_duration_sec=1.0,
+                )
 
         elif mode == 'LAND':
             hx = hover[0] if hover else self._get_pose().pose.position.x
