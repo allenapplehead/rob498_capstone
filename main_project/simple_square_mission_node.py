@@ -44,6 +44,9 @@ CORNER_OFFSETS = [
     (+0.25,  0.0),   # top-right
 ] * 2               # two full laps
 
+# ROTATE_AT_CORNERS = True    # set to False to disable inward yaw rotation
+ROTATE_AT_CORNERS = False
+
 
 def _inward_yaw(prev_xy: np.ndarray, cur_xy: np.ndarray) -> float:
     """Right-hand perpendicular of travel direction — faces square interior."""
@@ -118,7 +121,7 @@ class FlightNode(Node):
         prev = origin.copy()
         for dx, dy in CORNER_OFFSETS:
             cur = origin + np.array([dx, dy])
-            yaw = _inward_yaw(prev, cur)
+            yaw = _inward_yaw(prev, cur) if ROTATE_AT_CORNERS else None
             waypoints.append((hx + dx, hy + dy, hz, yaw))
             prev = cur
 
