@@ -29,23 +29,17 @@ WAYPOINT_RADIUS = 0.20
 CONTROL_RATE_HZ = 20
 LAND_STEP       = 0.025
 
-# CORNER_OFFSETS = [
-#     (-1.0,  0.0),   # bottom-left
-#     (-1.0, +2.0),   # top-left
-#     (+1.0, +2.0),   # top-right
-#     (+1.0,  0.0),   # bottom-right
-# ] * 2               # two full laps
-
-
+# below are working parameters (for actual test make bounds bigger)
+# camera points inwards, starting at top middle of square
 CORNER_OFFSETS = [
-    (-0.25,  0.0),   # top-left
-    (-0.25, -0.5),   # bottom-left
-    (+0.25, -0.5),   # bottom-right
-    (+0.25,  0.0),   # top-right
-] * 2               # two full laps
+    (0,  0.5),  # top-left
+    (-1, 0.5),  # bottom-left
+    (-1, -0.5), # bottom-right
+    (0,  -0.5), # top-right
+] * 2           # two full laps
 
 # ROTATE_AT_CORNERS = True    # set to False to disable inward yaw rotation
-ROTATE_AT_CORNERS = False
+ROTATE_AT_CORNERS = True
 
 
 def _inward_yaw(prev_xy: np.ndarray, cur_xy: np.ndarray) -> float:
