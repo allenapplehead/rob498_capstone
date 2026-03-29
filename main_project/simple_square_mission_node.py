@@ -16,7 +16,6 @@ Run order:
 
 import math
 import threading
-import numpy as np
 
 import rclpy
 from rclpy.node import Node
@@ -30,24 +29,29 @@ YAW_THRESHOLD   = 0.15  # radians (~9°) — must reach this yaw error before ad
 CONTROL_RATE_HZ = 20
 LAND_STEP       = 0.025
 
-# below are working parameters (for actual test make bounds bigger)
-# camera points inwards, starting at top middle of square
+# Waypoints: (dx, dy, yaw_deg)
+#   dx, dy   – position offset from take-off (metres)
+#   yaw_deg  – heading to reach at this waypoint, or None to maintain current heading
+#
+# Each physical corner has two entries:
+#   1. (dx, dy, None)    – fly to the corner while holding the current heading
+#   2. (dx, dy, yaw_deg) – hold position, rotate in place to the new heading
+#
+# Inward-facing yaws for this geometry:
+#   top-left    ( 0,  0.5) outgoing edge → left  (-x) → face +y →  90°
+#   bottom-left (-1,  0.5) outgoing edge → down  (-y) → face -x → 180°
+#   bottom-right(-1, -0.5) outgoing edge → right (+x) → face -y → -90°
+#   top-right   ( 0, -0.5) outgoing edge → up    (+y) → face +x →   0°
 CORNER_OFFSETS = [
-    (0,  0.5),  # top-left
-    (-1, 0.5),  # bottom-left
-    (-1, -0.5), # bottom-right
-    (0,  -0.5), # top-right
-] * 2           # two full laps
-
-# ROTATE_AT_CORNERS = True    # set to False to disable inward yaw rotation
-ROTATE_AT_CORNERS = True
-
-
-def _inward_yaw(prev_xy: np.ndarray, cur_xy: np.ndarray) -> float:
-    """Right-hand perpendicular of travel direction — faces square interior."""
-    tvec = cur_xy - prev_xy
-    tvec = tvec / np.linalg.norm(tvec)
-    return math.atan2(-tvec[0], tvec[1])
+    ( 0,   0.5,  None),   # fly to top-left  (hold heading)
+    ( 0,   0.5,  90.0),   # rotate to  90° in place
+    (-1,   0.5,  None),   # fly to bottom-left  (hold heading)
+    (-1,   0.5, 180.0),   # rotate to 180° in place
+    (-1,  -0.5,  None),   # fly to bottom-right (hold heading)
+    (-1,  -0.5, -90.0),   # rotate to -90° in place
+    ( 0,  -0.5,  None),   # fly to top-right (hold heading)
+    ( 0,  -0.5,   0.0),   # rotate to   0° in place
+] * 2                     # two full laps
 
 
 class FlightNode(Node):
@@ -111,14 +115,10 @@ class FlightNode(Node):
             raise RuntimeError('Call launch() first.')
 
         hx, hy, hz = hover
-        origin = np.array([hx, hy])
         waypoints = []
-        prev = origin.copy()
-        for dx, dy in CORNER_OFFSETS:
-            cur = origin + np.array([dx, dy])
-            yaw = _inward_yaw(prev, cur) if ROTATE_AT_CORNERS else None
+        for dx, dy, yaw_deg in CORNER_OFFSETS:
+            yaw = math.radians(yaw_deg) if yaw_deg is not None else None
             waypoints.append((hx + dx, hy + dy, hz, yaw))
-            prev = cur
 
         with self._lock:
             self._waypoints = waypoints
