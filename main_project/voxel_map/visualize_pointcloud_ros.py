@@ -14,7 +14,6 @@ import struct
 import threading
 import time
 
-import torch
 import numpy as np
 
 import matplotlib
@@ -334,7 +333,18 @@ class PointCloudFusionVisualizer(Node):
 
     def _cloud_cb(self, cloud_msg: PointCloud2):
         self._pose_stats['clouds'] += 1
-        interp = self._interpolate_pose(_stamp_to_sec(cloud_msg.header.stamp))
+        cloud_t = _stamp_to_sec(cloud_msg.header.stamp)
+        if cloud_t <= 0.0 and len(self._pose_buffer) > 0:
+            # Some pipelines publish clouds with zero/invalid header stamps.
+            # Fall back to latest pose instead of dropping everything.
+            p = self._pose_buffer[-1]
+            interp = (p[1].copy(), p[2].copy(), 'fallback')
+            self.get_logger().warn(
+                'Cloud has invalid timestamp; using latest pose fallback.',
+                throttle_duration_sec=1.0,
+            )
+        else:
+            interp = self._interpolate_pose(cloud_t)
         if interp is None:
             self._pose_stats['dropped'] += 1
             self._maybe_log_pose_stats()
@@ -371,9 +381,7 @@ class PointCloudFusionVisualizer(Node):
         pts[:, 1] += qw * ty + cy + trans_arr[1]
         pts[:, 2] += qw * tz + cz + trans_arr[2]
 
-        # Sync back to host
-        pts_cpu = pts.cpu().numpy()
-        global_batch = [tuple(row) for row in pts_cpu]
+        global_batch = [tuple(row) for row in pts]
 
         with self._lock:
             remaining_cap = self.max_points - len(self._all_points)
