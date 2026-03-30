@@ -10,6 +10,7 @@ foundation_stereo_ros) can handle inference and downstream outputs.
 
 Published topics:
     /camera/left/image_rect   (sensor_msgs/Image, bgr8)
+    /camera/right/image_rect  (sensor_msgs/Image, bgr8)
     /camera/pose/sample       (nav_msgs/Odometry)
 
 Expected msgpack payload per frame:
@@ -89,7 +90,7 @@ def _np_to_image_msg(arr: np.ndarray, stamp, frame_id: str, encoding: str) -> Im
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="ZMQ stereo receiver → ROS2 republisher (left image + pose)",
+        description="ZMQ stereo receiver → ROS2 republisher (left/right images + pose)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     # ZMQ
@@ -119,9 +120,10 @@ def main() -> None:
     rclpy.init()
     node = rclpy.create_node("stereo_stream_ros_bridge")
     pub_left   = node.create_publisher(Image,       "/camera/left/image_rect", 10)
+    pub_right  = node.create_publisher(Image,       "/camera/right/image_rect", 10)
     pub_pose   = node.create_publisher(Odometry,    "/camera/pose/sample",      10)
 
-    print("Publishing to /camera/left/image_rect, /camera/pose/sample")
+    print("Publishing to /camera/left/image_rect, /camera/right/image_rect, /camera/pose/sample")
     print("Waiting for frames…  (Ctrl-C to stop)\n")
 
     received = 0
@@ -138,6 +140,7 @@ def main() -> None:
                 sec, nanosec = frame["ts"]
                 pose_dict    = frame["pose"]
                 left_rgb  = _jpeg_to_rgb(frame["left"])
+                right_rgb = _jpeg_to_rgb(frame["right"])
             except Exception as exc:
                 print(f"  WARNING: frame decode error: {exc}", flush=True)
                 rclpy.spin_once(node, timeout_sec=0)
@@ -152,7 +155,11 @@ def main() -> None:
             left_bgr = cv2.cvtColor(left_rgb, cv2.COLOR_RGB2BGR)
             pub_left.publish(_np_to_image_msg(left_bgr, stamp, "camera_left", "bgr8"))
 
-            # 2. Camera pose (Odometry)
+            # 2. Right image (BGR)
+            right_bgr = cv2.cvtColor(right_rgb, cv2.COLOR_RGB2BGR)
+            pub_right.publish(_np_to_image_msg(right_bgr, stamp, "camera_right", "bgr8"))
+
+            # 3. Camera pose (Odometry)
             odom = Odometry()
             odom.header.stamp    = stamp
             odom.header.frame_id = "odom"
