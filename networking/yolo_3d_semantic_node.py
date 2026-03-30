@@ -99,7 +99,7 @@ class Track:
             self.history.pop(0)
 
         self.last_ts = ts
-        if ts - self.history[0][3] > 2.0:
+        if ts - self.history[0][3] > 3.0:
             self.confirmed = True
 
         # Exponential Moving Average for pose stability
@@ -140,6 +140,10 @@ class YoloDetectorNode(Node):
         self._traj_x: list[float] = []
         self._traj_y: list[float] = []
         self._map_bounds: dict | None = None
+        self._assoc_dist_m = 2.0
+        self._merge_dist_m = 0.75
+        self._merge_recent_sec = 0.35
+        self._yaw_offset_rad = np.pi
 
         # -- BEV visualisation -----------------------------------------------
         if show:
@@ -214,7 +218,10 @@ class YoloDetectorNode(Node):
         p  = pose_msg.pose.pose.position
         q  = pose_msg.pose.pose.orientation
         p_cam   = np.array([p.x, p.y, p.z])
-        rot_cam = R.from_quat([q.x, q.y, q.z, q.w])
+        rot_cam_raw = R.from_quat([q.x, q.y, q.z, q.w])
+        # The robot heading is offset by 180 deg around Z relative to our world frame.
+        # Correct orientation only; keep position unchanged.
+        rot_cam = R.from_euler("z", self._yaw_offset_rad) * rot_cam_raw
 
         # Initialise map limits on first pose
         if self._map_bounds is None:
@@ -236,9 +243,11 @@ class YoloDetectorNode(Node):
             # body frame (+X forward, +Y left, +Z up)
             p_obj_body  = np.array([det["Z"], -det["X"], -det["Y"]])
             p_obj_world = rot_cam.apply(p_obj_body) + p_cam
-            det["X_w"] = -float(p_obj_world[0])  # flip to match MAVROS frame
-            det["Y_w"] = -float(p_obj_world[1])
-            det["Z_w"] =  float(p_obj_world[2])
+            # Keep detections in the same world frame as odometry/trajectory.
+            # A manual sign flip here creates a frame mismatch and large BEV offsets.
+            det["X_w"] = float(p_obj_world[0])
+            det["Y_w"] = float(p_obj_world[1])
+            det["Z_w"] = float(p_obj_world[2])
 
             # Expand global bounds
             self._map_bounds["xmin"] = min(self._map_bounds["xmin"], det["X_w"] - 2.0)
@@ -256,7 +265,7 @@ class YoloDetectorNode(Node):
                         (det["Y_w"] - t.kf_y) ** 2 +
                         (det["Z_w"] - t.kf_z) ** 2
                     )
-                    if dist < 2.0:
+                    if dist < self._assoc_dist_m:
                         distances.append((dist, d_idx, t_idx))
 
         distances.sort(key=lambda x: x[0])
@@ -280,7 +289,7 @@ class YoloDetectorNode(Node):
                         (det["X_w"] - t.kf_x) ** 2 +
                         (det["Y_w"] - t.kf_y) ** 2 +
                         (det["Z_w"] - t.kf_z) ** 2
-                    ) < 2.0
+                    ) < self._assoc_dist_m
                     for t in self._tracks
                 )
                 if not too_close:
@@ -299,14 +308,28 @@ class YoloDetectorNode(Node):
                         (t.kf_y - mt.kf_y) ** 2 +
                         (t.kf_z - mt.kf_z) ** 2
                     )
-                    if dist < 2.0:
-                        mt.kf_x = (mt.kf_x + t.kf_x) / 2.0
-                        mt.kf_y = (mt.kf_y + t.kf_y) / 2.0
-                        mt.kf_z = (mt.kf_z + t.kf_z) / 2.0
-                        if t.history[0][3] < mt.history[0][3]:
-                            mt.history.insert(0, t.history[0])
-                        mt.last_ts  = max(mt.last_ts, t.last_ts)
-                        mt.confirmed = mt.confirmed or t.confirmed
+                    recent_enough = (
+                        (curr_time - t.last_ts) <= self._merge_recent_sec and
+                        (curr_time - mt.last_ts) <= self._merge_recent_sec
+                    )
+                    if dist < self._merge_dist_m and recent_enough:
+                        # Keep merged position anchored to the stronger (better-established) track
+                        # to avoid midpoint drift that can move far from any real detection.
+                        t_strength = len(t.history)
+                        mt_strength = len(mt.history)
+                        if t.last_ts > mt.last_ts or (t.last_ts == mt.last_ts and t_strength > mt_strength):
+                            primary, secondary = t, mt
+                        else:
+                            primary, secondary = mt, t
+
+                        mt.kf_x = primary.kf_x
+                        mt.kf_y = primary.kf_y
+                        mt.kf_z = primary.kf_z
+
+                        if secondary.history[0][3] < mt.history[0][3]:
+                            mt.history.insert(0, secondary.history[0])
+                        mt.last_ts = max(mt.last_ts, secondary.last_ts)
+                        mt.confirmed = mt.confirmed or secondary.confirmed
                         did_merge = True
                         break
             if not did_merge:
@@ -322,15 +345,15 @@ class YoloDetectorNode(Node):
         self._received += 1
 
         confirmed_tracks = [t for t in self._tracks if t.confirmed]
-        self.get_logger().info(
-            f"[{self._received:>6}] ts={sec}_{nanosec:09d} | "
-            f"pose=({p_cam[0]:+.2f},{p_cam[1]:+.2f},{p_cam[2]:+.2f}) | "
-            f"{len(detections)} det(s) → {len(confirmed_tracks)} confirmed"
-        )
-        for i, t in enumerate(confirmed_tracks):
-            self.get_logger().info(
-                f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m"
-            )
+        # self.get_logger().info(
+        #     f"[{self._received:>6}] ts={sec}_{nanosec:09d} | "
+        #     f"pose=({p_cam[0]:+.2f},{p_cam[1]:+.2f},{p_cam[2]:+.2f}) | "
+        #     f"{len(detections)} det(s) → {len(confirmed_tracks)} confirmed"
+        # )
+        # for i, t in enumerate(confirmed_tracks):
+        #     self.get_logger().info(
+        #         f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m"
+        #     )
 
         # Publish semantic map (ROS topic)
         if self._pub_map is not None:
