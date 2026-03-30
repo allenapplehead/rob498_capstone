@@ -9,17 +9,22 @@ ROS2 node that receives semantic map updates from the remote laptop over ZMQ
 The published format is byte-for-byte identical to yolo_detector.py so
 llm_agent_node.py can subscribe to either source without modification.
 
+Also accepts the combined voxel+semantic payload from voxel_yolo_zmq_sync.py
+and publishes voxel centres to /voxel_centres as geometry_msgs/PoseArray.
+
 Publications
 ------------
-  /semantic_map   (std_msgs/String)   JSON: {"label": [x, y, z], ...}
+  /semantic_map   (std_msgs/String)         JSON: {"label": [x, y, z], ...}
+  /voxel_centres  (geometry_msgs/PoseArray) obstacle voxel centres (if present)
 
 Usage (inside Docker / ROS2 environment):
     ros2 run jinglers semantic_map_bridge.py --host 0.0.0.0 --port 5556
 
 Wire format received (msgpack dict):
   {
-    "ts":           [sec: int, nanosec: int],
-    "semantic_map": {"label": [x, y, z], ...}   # values may be None
+    "ts":            [sec: int, nanosec: int],
+    "semantic_map":  {"label": [x, y, z], ...}   # values may be None
+    "voxel_centres": [{"x": float, "y": float, "z": float}, ...]  # optional
   }
 """
 
@@ -32,6 +37,7 @@ import zmq
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
+from geometry_msgs.msg import PoseArray, Pose
 
 
 class SemanticMapBridgeNode(Node):
@@ -51,8 +57,9 @@ class SemanticMapBridgeNode(Node):
             f"ZMQ PULL socket bound to tcp://{zmq_host}:{zmq_port}"
         )
 
-        # ROS2 publisher — same QoS depth as yolo_detector.py
-        self._pub = self.create_publisher(String, "/semantic_map", 10)
+        # ROS2 publishers
+        self._pub        = self.create_publisher(String,    "/semantic_map",  10)
+        self._voxel_pub  = self.create_publisher(PoseArray, "/voxel_centres", 10)
 
         self._recv_count = 0
         self._running    = True
@@ -101,12 +108,30 @@ class SemanticMapBridgeNode(Node):
             msg.data = json_str
             self._pub.publish(msg)
 
+            # Publish voxel centres if present in payload
+            voxel_centres = payload.get("voxel_centres")
+            if voxel_centres:
+                pa = PoseArray()
+                sec, nsec = payload.get("ts", [0, 0])
+                pa.header.stamp.sec     = sec
+                pa.header.stamp.nanosec = nsec
+                pa.header.frame_id      = "map"
+                for v in voxel_centres:
+                    p = Pose()
+                    p.position.x = float(v["x"])
+                    p.position.y = float(v["y"])
+                    p.position.z = float(v["z"])
+                    pa.poses.append(p)
+                self._voxel_pub.publish(pa)
+
             self._recv_count += 1
             sec, nsec = payload.get("ts", [0, 0])
             try:
+                voxel_count = len(voxel_centres) if voxel_centres else 0
                 self.get_logger().info(
                     f"[{self._recv_count:>6}] published /semantic_map  "
-                    f"ts={sec}_{nsec:09d}  keys={list(semantic_map.keys())}"
+                    f"ts={sec}_{nsec:09d}  keys={list(semantic_map.keys())}  "
+                    f"voxels={voxel_count}"
                 )
             except Exception:
                 pass
