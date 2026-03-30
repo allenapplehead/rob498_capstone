@@ -21,6 +21,7 @@ Usage (inside Docker / ROS2 environment):
 from __future__ import annotations
 
 import argparse
+import collections
 import sys
 
 import cv2
@@ -89,11 +90,9 @@ class StreamSyncedImages(Node):
         # Flag to flip yaw 180 degrees if we are using the mavros vision pose
         self._apply_yaw_flip = (pose_topic == "/mavros/vision_pose/pose")
 
-        # Latest pose (updated independently — T265 publishes at a different rate)
-        self._latest_pose: dict = {
-            "x": 0.0, "y": 0.0, "z": 0.0,
-            "qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0,
-        }
+        # Pose buffer: deque of (timestamp_ns: int, pose: dict) sorted by time.
+        # Keeps the last N poses so we can find the closest one to an image stamp.
+        self._pose_buffer: collections.deque = collections.deque(maxlen=200)
         self._received_first_pose = False
 
         # ZMQ setup
@@ -151,10 +150,13 @@ class StreamSyncedImages(Node):
             # Resulting math: q_new = q_rot * q_orig
             qx, qy, qz, qw = -qy, qx, qw, -qz
 
-        self._latest_pose = {
-            "x":  x, "y":  y, "z":  z,
-            "qx": qx, "qy": qy, "qz": qz, "qw": qw,
-        }
+        pose_ts_ns = (msg.header.stamp.sec * 1_000_000_000 +
+                      msg.header.stamp.nanosec)
+        self._pose_buffer.append((
+            pose_ts_ns,
+            {"x": x, "y": y, "z": z,
+             "qx": qx, "qy": qy, "qz": qz, "qw": qw},
+        ))
 
     def _image_cb(
         self,
@@ -166,6 +168,14 @@ class StreamSyncedImages(Node):
             return
 
         ts = left_msg.header.stamp
+        img_ts_ns = ts.sec * 1_000_000_000 + ts.nanosec
+
+        if not self._pose_buffer:
+            self.get_logger().warn("No pose received yet — skipping frame")
+            return
+
+        # Find the buffered pose whose timestamp is closest to the image stamp.
+        best_pose = min(self._pose_buffer, key=lambda entry: abs(entry[0] - img_ts_ns))[1]
 
         try:
             left_cv  = imgmsg_to_cv2(left_msg)
@@ -179,7 +189,7 @@ class StreamSyncedImages(Node):
 
         payload = {
             "ts":   [ts.sec, ts.nanosec],
-            "pose": self._latest_pose.copy(),
+            "pose": best_pose.copy(),
             "left": left_bytes,
             "right": right_bytes,
         }
