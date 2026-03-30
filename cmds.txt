@@ -17,7 +17,7 @@ ros2 topic echo /semantic_map
 
 # test zmq semantic map from kevins laptop to drone
 # on laptop:
-python3 networking/zmq_receiver.py --host 192.168.191.99 --port 5555 --show
+python3 networking/stereo_stream_receiver.py --host 192.168.191.99 --port 5555 --show
 # on drone:
 ros2 run jinglers stream_synced_images.py --host 0.0.0.0 --port 5555 --left /camera/fisheye1/image_raw/rectified --right /camera/fisheye2/image_raw/rectified --disparity /disparity --pose /camera/odom/sample
 
@@ -54,8 +54,8 @@ ros2 run jinglers llm_agent_node.py -p planning_bounds:="[-1.5, 1.5, 0.0, 2.5, 0
 
 ___________________________________________________
 on laptop:
-ros2 run jinglers zmq_foundation_stereo_node.py --host 192.168.191.99 --backend pytorch --model-dir /path/to/model_best_bp2_serialize.pth
-ros2 run jinglers yolo_zmq_detector.py --return-host 192.168.191.99 --classes "umbrella ball" --show
+ros2 run jinglers stereo_stream_ros_bridge.py --host 192.168.191.99 --backend pytorch --model-dir /path/to/model_best_bp2_serialize.pth
+ros2 run jinglers yolo_3d_semantic_node.py --return-host 192.168.191.99 --classes "umbrella ball" --show
 
 ros2 run jinglers fake_voxel_map.py -> fake map
 ros2 run jinglers pc_to_voxel.py -> real map

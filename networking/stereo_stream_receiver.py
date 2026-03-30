@@ -11,13 +11,13 @@ Receives msgpack frames containing:
 
 Usage:
     # Just print pose + timestamps:
-    python3 zmq_receiver.py --host 192.168.1.100 --port 5555
+    python3 stereo_stream_receiver.py --host 192.168.1.100 --port 5555
 
     # Save 50 frames to disk:
-    python3 zmq_receiver.py --host 192.168.1.100 --port 5555 --out ./received --n 50
+    python3 stereo_stream_receiver.py --host 192.168.1.100 --port 5555 --out ./received --n 50
 
     # Live display (requires a display):
-    python3 zmq_receiver.py --host 192.168.1.100 --port 5555 --show
+    python3 stereo_stream_receiver.py --host 192.168.1.100 --port 5555 --show
 """
 
 import argparse
@@ -118,7 +118,7 @@ def main() -> None:
                 disp_resized = disparity_colormap(disp_img, (stereo.shape[1], stereo.shape[0]))
 
                 combined = np.vstack([stereo, disp_resized])
-                cv2.imshow("ZMQ receiver  [q to quit]", combined)
+                cv2.imshow("Stereo stream receiver  [q to quit]", combined)
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
                     print("User quit.")

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-yolo_zmq_detector.py
+yolo_3d_semantic_node.py
 =====================
 Laptop-side ROS2 node: subscribes to stereo depth topics produced by
-zmq_foundation_stereo_node.py, runs YOLO World 3-D detection, and sends
-the semantic map back to the drone over ZMQ.
+stereo_stream_ros_bridge.py, runs YOLO World 3-D detection, and publishes
+the semantic map on a ROS topic.
 
-Subscribed topics (published by zmq_foundation_stereo_node.py):
+Subscribed topics (published by stereo_stream_ros_bridge.py):
     /camera/left/image_rect   (sensor_msgs/Image)
     /stereo/depth             (sensor_msgs/Image, 32FC1 metres)
     /camera/pose/sample       (nav_msgs/Odometry)
@@ -15,13 +15,14 @@ All detection logic lives in yolo_3d_core.py.
 
 Usage:
     # Full pipeline:
-    ros2 run jinglers yolo_zmq_detector.py --return-host <drone_ip> --classes "person bottle" --show
+    ros2 run jinglers yolo_3d_semantic_node.py --classes "person bottle" --show
 
-    # Test mode (no send-back):
-    ros2 run jinglers yolo_zmq_detector.py --no-send --show
+    # Test mode (no semantic_map publish):
+    ros2 run jinglers yolo_3d_semantic_node.py --no-send --show
 """
 
 import argparse
+import json
 import sys
 import os
 
@@ -31,6 +32,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
+from std_msgs.msg import String
 import message_filters
 import matplotlib.pyplot as plt
 from scipy.spatial.transform import Rotation as R
@@ -40,13 +42,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 from yolo_3d_core import (  # noqa: E402
     load_model,
-    run_yolo_and_estimate,
+    run_yolo_and_estimate_from_depth,
     draw_detections,
     depth_colormap,
-    FOCAL_LENGTH_X,
-    BASELINE,
 )
-from semantic_map_sender import SemanticMapSender  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -121,13 +120,11 @@ class YoloDetectorNode(Node):
         conf: float,
         show: bool,
         send: bool,
-        return_host: str,
-        return_port: int,
         sync_slop: float,
         queue_size: int,
         n_max: int,
     ) -> None:
-        super().__init__("yolo_zmq_detector")
+        super().__init__("yolo_3d_semantic_node")
 
         # -- Model -----------------------------------------------------------
         self._model = load_model(model_path, classes)
@@ -150,13 +147,11 @@ class YoloDetectorNode(Node):
             self._fig    = plt.figure("BEV World Map")
             self._ax_bev = self._fig.add_subplot(111)
 
-        # -- Semantic map sender ---------------------------------------------
-        self._sender: SemanticMapSender | None = None
+        # -- Semantic map ROS publisher --------------------------------------
+        self._pub_map: String | None = None
         if send:
-            self._sender = SemanticMapSender(host=return_host, port=return_port)
-            self.get_logger().info(
-                f"SemanticMapSender → tcp://{return_host}:{return_port}"
-            )
+            self._pub_map = self.create_publisher(String, "/semantic_map", 10)
+            self.get_logger().info("Publishing semantic map to /semantic_map")
 
         # -- Subscriptions + synchroniser ------------------------------------
         self._sub_left  = message_filters.Subscriber(
@@ -212,13 +207,8 @@ class YoloDetectorNode(Node):
                 interpolation=cv2.INTER_NEAREST,
             )
 
-        # Convert depth (metres) → disparity (pixels) for yolo_3d_core API
-        depth_nonzero = np.where(depth > 0, depth, np.inf)
-        fake_disp = FOCAL_LENGTH_X * BASELINE / depth_nonzero
-        fake_disp[~np.isfinite(fake_disp)] = 0.0
-
-        # YOLO World + 3-D estimation
-        detections = run_yolo_and_estimate(cam_img, fake_disp, self._model, self._conf)
+        # YOLO World + 3-D estimation directly from metric depth
+        detections = run_yolo_and_estimate_from_depth(cam_img, depth, self._model, self._conf)
 
         # --- Transform detected objects to World Frame ---
         p  = pose_msg.pose.pose.position
@@ -342,12 +332,13 @@ class YoloDetectorNode(Node):
                 f"         {t.label}_{i:<12} World XYZ=({t.kf_x:+.3f}, {t.kf_y:+.3f}, {t.kf_z:+.3f})m"
             )
 
-        # Send semantic map
-        if self._sender is not None and detections:
-            self._sender.send(
-                {det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]]
-                 for det in detections}
+        # Publish semantic map (ROS topic)
+        if self._pub_map is not None:
+            msg = String()
+            msg.data = json.dumps(
+                {det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]] for det in detections}
             )
+            self._pub_map.publish(msg)
 
         # Visualisation
         if self._show:
@@ -405,8 +396,6 @@ class YoloDetectorNode(Node):
                 rclpy.shutdown()
 
     def destroy_node(self) -> None:
-        if self._sender is not None:
-            self._sender.close()
         if self._show:
             cv2.destroyAllWindows()
         super().destroy_node()
@@ -421,10 +410,6 @@ def parse_args() -> argparse.Namespace:
         description="ROS2 YOLO World 3-D detector (subscribes to depth topics)",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--return-host", default="localhost",
-                   help="Host to push semantic maps to (drone IP)")
-    p.add_argument("--return-port", type=int, default=5556,
-                   help="ZMQ PUSH port for semantic map return channel")
     p.add_argument("--model",       default="yolov8s-worldv2.pt",
                    help="YOLO World model weights file")
     p.add_argument("--classes",     default="person bottle",
@@ -434,7 +419,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--show",        action="store_true",
                    help="Display annotated images with OpenCV + BEV map")
     p.add_argument("--no-send",     action="store_true",
-                   help="Disable sending semantic map back to drone")
+                   help="Disable publishing /semantic_map")
     p.add_argument("--n",           type=int, default=0,
                    help="Process at most N frames then exit (0 = run forever)")
     p.add_argument("--sync-slop",   type=float, default=0.05,
@@ -454,8 +439,6 @@ def main() -> None:
         conf=args.conf,
         show=args.show,
         send=not args.no_send,
-        return_host=args.return_host,
-        return_port=args.return_port,
         sync_slop=args.sync_slop,
         queue_size=args.queue_size,
         n_max=args.n,

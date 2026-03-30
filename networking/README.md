@@ -9,7 +9,7 @@ Scripts for streaming stereo images from the drone and running YOLO World 3-D ob
 ```
 [DRONE  – ROS2 environment]                [LAPTOP – no ROS2 needed]
 ─────────────────────────────              ──────────────────────────────────────
-stream_synced_images.py  ──PUSH(5555)───►  yolo_zmq_detector.py
+stream_synced_images.py  ──PUSH(5555)───►  yolo_3d_semantic_node.py
                                                │  YOLO World + 3-D pose
 semantic_map_bridge.py  ◄──PUSH(5556)────  SemanticMapSender
      │
@@ -25,10 +25,10 @@ semantic_map_bridge.py  ◄──PUSH(5556)────  SemanticMapSender
 | `stream_synced_images.py` | **Drone** | Syncs left/right/disparity + pose → ZMQ stream |
 | `semantic_map_bridge.py`  | **Drone** | Receives semantic map over ZMQ → publishes `/semantic_map` |
 | `save_synced_images.py`   | **Drone** | Debug: saves N synced image triplets to disk |
-| `yolo_zmq_detector.py`    | **Laptop** | Main pipeline: ZMQ → YOLO 3-D → semantic map send-back |
+| `yolo_3d_semantic_node.py` | **Laptop** | Main pipeline: ROS stereo/depth + pose → YOLO 3-D → semantic map |
 | `yolo_3d_core.py`         | **Laptop** | Shared library: camera constants, 3-D geometry, YOLO helpers |
 | `yolo_3d_standalone.py`   | **Laptop** | Standalone test: YOLO 3-D from local image + disparity files |
-| `zmq_receiver.py`         | **Laptop** | Diagnostic: receive + display/save raw ZMQ frames |
+| `stereo_stream_receiver.py` | **Laptop** | Diagnostic: receive + display/save raw ZMQ frames |
 | `semantic_map_sender.py`  | **Laptop** | Library + CLI: push a semantic map to the drone manually |
 
 ---
@@ -82,7 +82,7 @@ pip install ultralytics zmq msgpack opencv-python numpy
 
 ### 1 · Main detection pipeline  *(connect to drone, detect, send semantic map back)*
 ```bash
-python3 networking/yolo_zmq_detector.py \
+python3 networking/yolo_3d_semantic_node.py \
     --host <DRONE_IP> \
     --classes "person bottle fire extinguisher" \
     --conf 0.1 \
@@ -116,7 +116,7 @@ python3 yolo_3d_standalone.py \
 
 ### 3 · Diagnostic receiver  *(view/save raw ZMQ frames)*
 ```bash
-python3 networking/zmq_receiver.py \
+python3 networking/stereo_stream_receiver.py \
     --host <DRONE_IP> --port 5555 \
     --show              # live display
     --out ./frames      # save to disk
