@@ -22,7 +22,6 @@ Usage:
 """
 
 import argparse
-import json
 import sys
 import os
 
@@ -32,7 +31,8 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from nav_msgs.msg import Odometry
-from std_msgs.msg import String
+from geometry_msgs.msg import Point
+from jinglers.msg import SemanticDetections, Detection
 import message_filters
 import matplotlib.pyplot as plt
 from scipy.spatial.transform import Rotation as R
@@ -154,9 +154,9 @@ class YoloDetectorNode(Node):
             self.create_timer(0.1, self._viz_cb)  # 10 Hz render loop
 
         # -- Semantic map ROS publisher --------------------------------------
-        self._pub_map: String | None = None
+        self._pub_map: SemanticDetections | None = None
         if send:
-            self._pub_map = self.create_publisher(String, "/semantic_map", 10)
+            self._pub_map = self.create_publisher(SemanticDetections, "/semantic_map", 10)
             self.get_logger().info("Publishing semantic map to /semantic_map")
 
         # -- Subscriptions + synchroniser ------------------------------------
@@ -359,10 +359,18 @@ class YoloDetectorNode(Node):
 
         # Publish semantic map (ROS topic)
         if self._pub_map is not None:
-            msg = String()
-            msg.data = json.dumps(
-                {det["label"]: [det["X_w"], det["Y_w"], det["Z_w"]] for det in detections}
-            )
+            msg = SemanticDetections()
+            msg.header.stamp = left_msg.header.stamp
+            msg.header.frame_id = "world"
+            
+            for det in detections:
+                detection = Detection()
+                detection.label = det["label"]
+                detection.position.x = float(det["X_w"])
+                detection.position.y = float(det["Y_w"])
+                detection.position.z = float(det["Z_w"])
+                msg.detections.append(detection)
+            
             self._pub_map.publish(msg)
 
         # Store a snapshot for the viz timer — no blocking GUI calls here.

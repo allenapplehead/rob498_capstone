@@ -6,8 +6,8 @@ ROS2 node that synchronizes voxel map centres and YOLO detections,
 then publishes them over ZMQ for remote consumption.
 
 Subscribes to:
-    /voxel_centres  (geometry_msgs/PoseArray)   — voxel map obstacle centres
-    /semantic_map   (std_msgs/String)           — JSON YOLO detections {"label": [x,y,z]}
+    /voxel_centres  (geometry_msgs/PoseArray)         — voxel map obstacle centres
+    /semantic_map   (jinglers/SemanticDetections)  — YOLO detections with timestamp
 
 Publishes (over ZMQ PUSH socket):
     Combined payload with both voxel data and detections
@@ -16,7 +16,7 @@ Wire format (msgpack dict per frame):
   {
     "ts":           [sec: int, nanosec: int],
     "voxel_centres": [{"x": float, "y": float, "z": float}, ...],
-    "semantic_map":  {"label": [x, y, z], ...},
+    "detections":    [{"label": str, "x": float, "y": float, "z": float}, ...],
   }
 
 Usage:
@@ -24,14 +24,13 @@ Usage:
 """
 
 import argparse
-import json
 import sys
 
 import msgpack
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseArray
-from std_msgs.msg import String
+from jinglers.msg import SemanticDetections
 import message_filters
 import zmq
 
@@ -70,7 +69,7 @@ class VoxelYoloZmqSync(Node):
             self, PoseArray, voxel_topic
         )
         self._sub_semantic = message_filters.Subscriber(
-            self, String, semantic_topic
+            self, SemanticDetections, semantic_topic
         )
 
         self._sync = message_filters.ApproximateTimeSynchronizer(
@@ -90,7 +89,7 @@ class VoxelYoloZmqSync(Node):
     def _sync_cb(
         self,
         voxel_msg: PoseArray,
-        semantic_msg: String,
+        semantic_msg: SemanticDetections,
     ) -> None:
         """Callback when voxel and semantic messages are time-synchronized."""
         self._sync_count += 1
@@ -108,18 +107,21 @@ class VoxelYoloZmqSync(Node):
                 "z": float(p.z),
             })
 
-        # Parse semantic map JSON
-        try:
-            semantic_map = json.loads(semantic_msg.data)
-        except json.JSONDecodeError:
-            self.get_logger().warn(f"Failed to parse semantic_map JSON: {semantic_msg.data}")
-            semantic_map = {}
+        # Convert detections to list of dicts
+        detections = []
+        for det in semantic_msg.detections:
+            detections.append({
+                "label": det.label,
+                "x": float(det.position.x),
+                "y": float(det.position.y),
+                "z": float(det.position.z),
+            })
 
         # Build payload
         payload = {
             "ts": [ts.sec, ts.nanosec],
             "voxel_centres": voxel_centres,
-            "semantic_map": semantic_map,
+            "detections": detections,
         }
 
         # Send over ZMQ
@@ -132,7 +134,7 @@ class VoxelYoloZmqSync(Node):
         self.frame_count += 1
         self.get_logger().info(
             f"[{self.frame_count:>6}] synced voxel+semantic ts={ts.sec}_{ts.nanosec:09d} | "
-            f"voxels={len(voxel_centres)} detections={len(semantic_map)}"
+            f"voxels={len(voxel_centres)} detections={len(detections)}"
         )
 
 
