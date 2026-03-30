@@ -29,7 +29,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
-from nav_msgs.msg import Odometry
+from geometry_msgs.msg import PoseStamped
 import message_filters
 import zmq
 
@@ -86,6 +86,9 @@ class StreamSyncedImages(Node):
         self._subsample = subsample
         self._sync_count = 0
 
+        # Flag to flip yaw 180 degrees if we are using the mavros vision pose
+        self._apply_yaw_flip = (pose_topic == "/mavros/vision_pose/pose")
+
         # Latest pose (updated independently — T265 publishes at a different rate)
         self._latest_pose: dict = {
             "x": 0.0, "y": 0.0, "z": 0.0,
@@ -102,11 +105,10 @@ class StreamSyncedImages(Node):
         self.get_logger().info(f"ZMQ PUSH socket bound to tcp://{zmq_host}:{zmq_port}")
 
         # Subscribe to pose topic with ALL possible QoS profiles
-        # (ROS 2 quietly drops messages if the subscriber QoS is less reliable than the publisher, or mismatched durability)
         from rclpy.qos import qos_profile_sensor_data, qos_profile_system_default
-        self.create_subscription(Odometry, pose_topic, self._pose_cb, 10)
-        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_sensor_data)
-        self.create_subscription(Odometry, pose_topic, self._pose_cb, qos_profile_system_default)
+        self.create_subscription(PoseStamped, pose_topic, self._pose_cb, 10)
+        self.create_subscription(PoseStamped, pose_topic, self._pose_cb, qos_profile_sensor_data)
+        self.create_subscription(PoseStamped, pose_topic, self._pose_cb, qos_profile_system_default)
 
         # Image subscribers + approx-time sync (left + right only; no disparity)
         self._sub_left  = message_filters.Subscriber(self, Image, left_topic)
@@ -125,19 +127,33 @@ class StreamSyncedImages(Node):
             f"  right: {right_topic}\n"
             f"  pose:  {pose_topic}"
         )
+        
+        if self._apply_yaw_flip:
+            self.get_logger().warn("Applying 180-degree yaw flip for /mavros/vision_pose/pose")
 
     # ------------------------------------------------------------------
 
-    def _pose_cb(self, msg: Odometry) -> None:
+    def _pose_cb(self, msg: PoseStamped) -> None:
         if not self._received_first_pose:
-            print(f">>>> SUCCESS: Received first Odometry pose message on {msg.header.frame_id}! <<<<", flush=True)
+            print(f">>>> SUCCESS: Received first Pose message on {msg.header.frame_id}! <<<<", flush=True)
             self._received_first_pose = True
 
-        p = msg.pose.pose.position
-        q = msg.pose.pose.orientation
+        x, y, z = msg.pose.position.x, msg.pose.position.y, msg.pose.position.z
+        qx, qy, qz, qw = msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w
+
+        if self._apply_yaw_flip:
+            # Apply 180-degree rotation around the Z-axis (Yaw)
+            # 1. Flip position coordinates (X and Y invert across the origin)
+            # Remove the `-` signs here if you ONLY want to rotate the camera orientation, not its position.
+            x, y = -x, -y
+            
+            # 2. Multiply quaternion by q_rot = [0, 0, 1, 0] (x, y, z, w format for a 180 deg Z rotation)
+            # Resulting math: q_new = q_rot * q_orig
+            qx, qy, qz, qw = -qy, qx, qw, -qz
+
         self._latest_pose = {
-            "x":  p.x, "y":  p.y, "z":  p.z,
-            "qx": q.x, "qy": q.y, "qz": q.z, "qw": q.w,
+            "x":  x, "y":  y, "z":  z,
+            "qx": qx, "qy": qy, "qz": qz, "qw": qw,
         }
 
     def _image_cb(
@@ -195,7 +211,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--host",     default="0.0.0.0",           help="ZMQ bind host")
-    parser.add_argument("--port",     type=int, default=5555,       help="ZMQ port")
+    parser.add_argument("--port",     type=int, default=5555,      help="ZMQ port")
     parser.add_argument("--left",     default="/camera/fisheye1/image_raw/rectified")
     parser.add_argument("--right",    default="/camera/fisheye2/image_raw/rectified")
     parser.add_argument("--pose",     default="/camera/pose/sample", help="Odometry pose topic")
