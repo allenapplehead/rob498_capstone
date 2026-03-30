@@ -49,6 +49,7 @@ class LiveVisualizerNode(Node):
 
     def __init__(self):
         super().__init__('live_visualizer')
+        self.declare_parameter('voxel_size', 0.1)
 
         best_effort = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -135,7 +136,7 @@ class LiveVisualizerNode(Node):
 # Main — matplotlib runs on the main thread, ROS2 spins in a daemon thread
 # ---------------------------------------------------------------------------
 
-_MAX_VOXELS = 4000   # subsample above this to keep redraws fast
+_MAX_VOXELS = 200   # bar3d is per-call — keep low for real-time redraws
 
 
 def main(args=None):
@@ -151,20 +152,25 @@ def main(args=None):
     fig.canvas.manager.set_window_title('Live Drone Visualizer')
 
     try:
+        vs = node.get_parameter('voxel_size').value
+
         while plt.fignum_exists(fig.number):
             voxels, pose, path, goal, sem_map = node.snapshot()
 
             ax.cla()
 
-            # --- Obstacles -------------------------------------------------
+            # --- Obstacles as filled cubes ---------------------------------
             if voxels:
-                # Subsample if too many voxels to keep redraws snappy
                 pts = voxels
                 if len(pts) > _MAX_VOXELS:
                     step = len(pts) // _MAX_VOXELS
                     pts  = pts[::step]
-                ox, oy, oz = zip(*pts)
-                ax.scatter(ox, oy, oz, s=2, c='peru', alpha=0.25,
+                half = vs / 2.0
+                for cx, cy, cz in pts:
+                    ax.bar3d(cx - half, cy - half, cz - half,
+                             vs, vs, vs, color='peru', alpha=0.4, shade=True)
+                # invisible point for legend
+                ax.scatter([], [], [], s=20, c='peru', alpha=0.6,
                            label=f'obstacles ({len(voxels)})')
 
             # --- Goal (shown immediately on LLM dispatch) ------------------
@@ -198,7 +204,9 @@ def main(args=None):
             ax.set_ylabel('Y (m)')
             ax.set_zlabel('Z (m)')
             ax.set_title(f'Drone: {pos_str}', fontsize=11)
-            ax.legend(loc='upper left', fontsize=8)
+            handles, labels = ax.get_legend_handles_labels()
+            if handles:
+                ax.legend(handles, labels, loc='upper left', fontsize=8)
 
             fig.canvas.draw_idle()
             plt.pause(0.2)   # 5 Hz refresh; also processes window events
