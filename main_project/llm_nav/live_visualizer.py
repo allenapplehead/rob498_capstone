@@ -10,6 +10,8 @@ Subscriptions
   /voxel_centres              (geometry_msgs/PoseArray)   obstacle voxels
   mavros/local_position/pose  (geometry_msgs/PoseStamped) live drone pose
   /motion_planner/path        (nav_msgs/Path)             current planned path
+  /motion_planner/goal        (geometry_msgs/PoseStamped) goal shown immediately on LLM dispatch
+  /motion_planner/status      (std_msgs/String)           clears path+goal on DONE/FAILED/ERROR
   /semantic_map               (std_msgs/String)           detected objects (JSON)
 
 Usage
@@ -63,12 +65,15 @@ class LiveVisualizerNode(Node):
         self._voxels  = []          # [(x, y, z), ...]
         self._pose    = None        # (x, y, z)
         self._path    = []          # [(x, y, z), ...]
+        self._goal    = None        # (x, y, z) — set immediately on LLM dispatch
         self._sem_map = {}          # {label: [x, y, z] or None}
 
-        self.create_subscription(PoseArray,   '/voxel_centres',             self._voxel_cb, reliable)
-        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,  best_effort)
-        self.create_subscription(Path,        '/motion_planner/path',       self._path_cb,  reliable)
-        self.create_subscription(String,      '/semantic_map',              self._map_cb,   reliable)
+        self.create_subscription(PoseArray,   '/voxel_centres',             self._voxel_cb,  reliable)
+        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,   best_effort)
+        self.create_subscription(Path,        '/motion_planner/path',       self._path_cb,   reliable)
+        self.create_subscription(String,      '/semantic_map',              self._map_cb,    reliable)
+        self.create_subscription(PoseStamped, '/motion_planner/goal',       self._goal_cb,   reliable)
+        self.create_subscription(String,      '/motion_planner/status',     self._status_cb, reliable)
 
         self.get_logger().info('LiveVisualizer ready.')
 
@@ -100,6 +105,17 @@ class LiveVisualizerNode(Node):
         except json.JSONDecodeError:
             pass
 
+    def _goal_cb(self, msg: PoseStamped) -> None:
+        p = msg.pose.position
+        with self._lock:
+            self._goal = (p.x, p.y, p.z)
+
+    def _status_cb(self, msg: String) -> None:
+        if any(k in msg.data for k in ('DONE', 'FAILED', 'ERROR')):
+            with self._lock:
+                self._path = []
+                self._goal = None
+
     # ------------------------------------------------------------------
     # Thread-safe snapshot for the plot loop
     # ------------------------------------------------------------------
@@ -110,6 +126,7 @@ class LiveVisualizerNode(Node):
                 list(self._voxels),
                 self._pose,
                 list(self._path),
+                self._goal,
                 dict(self._sem_map),
             )
 
@@ -135,7 +152,7 @@ def main(args=None):
 
     try:
         while plt.fignum_exists(fig.number):
-            voxels, pose, path, sem_map = node.snapshot()
+            voxels, pose, path, goal, sem_map = node.snapshot()
 
             ax.cla()
 
@@ -150,13 +167,16 @@ def main(args=None):
                 ax.scatter(ox, oy, oz, s=2, c='peru', alpha=0.25,
                            label=f'obstacles ({len(voxels)})')
 
+            # --- Goal (shown immediately on LLM dispatch) ------------------
+            if goal:
+                ax.scatter(*goal, s=200, c='red', marker='*',
+                           zorder=10, label='goal')
+
             # --- Planned path ----------------------------------------------
             if path and len(path) >= 2:
                 px, py, pz = zip(*path)
                 ax.plot(px, py, pz, '-', color='royalblue',
                         linewidth=2, alpha=0.7, label=f'path ({len(path)} wpts)')
-                ax.scatter(*path[-1], s=160, c='red', marker='*',
-                           zorder=10, label='goal')
 
             # --- Semantic map objects --------------------------------------
             for label, xyz in sem_map.items():
