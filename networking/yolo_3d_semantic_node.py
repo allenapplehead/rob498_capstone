@@ -144,13 +144,18 @@ class YoloDetectorNode(Node):
         self._merge_dist_m = 0.75
         self._merge_recent_sec = 0.35
         self._yaw_offset_rad = np.pi
+        self._viz_should_quit = False
 
-        # -- BEV visualisation -----------------------------------------------
+        # -- Combined visualisation ------------------------------------------
         self._viz_snapshot: dict | None = None  # written by detection cb, read by timer
         if show:
             plt.ion()
-            self._fig    = plt.figure("BEV World Map")
-            self._ax_bev = self._fig.add_subplot(111)
+            self._fig = plt.figure("YOLO 3-D Combined View", figsize=(18, 6), constrained_layout=True)
+            gs = self._fig.add_gridspec(1, 3, width_ratios=[1.0, 1.0, 1.25])
+            self._ax_det = self._fig.add_subplot(gs[0, 0])
+            self._ax_depth = self._fig.add_subplot(gs[0, 1])
+            self._ax_bev = self._fig.add_subplot(gs[0, 2])
+            self._fig.canvas.mpl_connect("key_press_event", self._on_viz_keypress)
             self.create_timer(0.1, self._viz_cb)  # 10 Hz render loop
 
         # -- Semantic map ROS publisher --------------------------------------
@@ -180,6 +185,11 @@ class YoloDetectorNode(Node):
         self.get_logger().info(
             "Subscribed to /camera/left/image_rect, /stereo/depth, /camera/pose/sample"
         )
+
+    def _on_viz_keypress(self, event) -> None:
+        """Allow quitting from the matplotlib figure with the q key."""
+        if event.key == "q":
+            self._viz_should_quit = True
 
     # ------------------------------------------------------------------
 
@@ -393,6 +403,16 @@ class YoloDetectorNode(Node):
         if snap is None:
             return
 
+        if self._viz_should_quit:
+            self.get_logger().info("User quit.")
+            rclpy.shutdown()
+            return
+
+        if not plt.fignum_exists(self._fig.number):
+            self.get_logger().info("Visualization window closed.")
+            rclpy.shutdown()
+            return
+
         cam_img    = snap["cam_img"]
         depth      = snap["depth"]
         detections = snap["detections"]
@@ -403,10 +423,21 @@ class YoloDetectorNode(Node):
         rot_cam    = snap["rot_cam"]
         map_bounds = snap["map_bounds"]
 
-        # OpenCV annotated image + depth side-by-side
+        # 2-D detections panel
         annotated = draw_detections(cam_img, detections)
+        annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
+        self._ax_det.cla()
+        self._ax_det.imshow(annotated_rgb)
+        self._ax_det.set_title("2-D Detections")
+        self._ax_det.axis("off")
+
+        # Depth panel
         depth_bgr = depth_colormap(depth, (annotated.shape[1], annotated.shape[0]))
-        cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, depth_bgr]))
+        depth_rgb = cv2.cvtColor(depth_bgr, cv2.COLOR_BGR2RGB)
+        self._ax_depth.cla()
+        self._ax_depth.imshow(depth_rgb)
+        self._ax_depth.set_title("Depth (Colormap)")
+        self._ax_depth.axis("off")
 
         # BEV world map
         ax = self._ax_bev
@@ -451,15 +482,12 @@ class YoloDetectorNode(Node):
             ax.set_ylim([map_bounds["ymin"], map_bounds["ymax"]])
         ax.set_aspect("equal", adjustable="datalim")
 
+        self._fig.canvas.draw_idle()
         self._fig.canvas.flush_events()
-
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            self.get_logger().info("User quit.")
-            rclpy.shutdown()
 
     def destroy_node(self) -> None:
         if self._show:
-            cv2.destroyAllWindows()
+            plt.close(self._fig)
         super().destroy_node()
 
 
@@ -479,7 +507,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--conf",        type=float, default=0.1,
                    help="YOLO confidence threshold")
     p.add_argument("--show",        action="store_true",
-                   help="Display annotated images with OpenCV + BEV map")
+                   help="Display one combined figure (2-D detections, depth, BEV); press q to quit")
     p.add_argument("--no-send",     action="store_true",
                    help="Disable publishing /semantic_map")
     p.add_argument("--n",           type=int, default=0,

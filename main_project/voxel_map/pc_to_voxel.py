@@ -144,7 +144,7 @@ class VoxelmapImproved(Node):
         #self.declare_parameter('input_topic',      '/points2')
         self.declare_parameter('input_topic',      '/stereo/points')
         self.declare_parameter('min_range',        0.25)
-        self.declare_parameter('max_range',        1.25)  # sensor-frame radial cutoff (metres)
+        self.declare_parameter('max_range',        3)  # sensor-frame radial cutoff (metres)
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
         # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
         # floor voxels near z=0 and gives a buffer against odometry Z drift.
@@ -152,15 +152,15 @@ class VoxelmapImproved(Node):
         self.declare_parameter('max_z',            10)
         
         # Confidence Tuning Parameters
-        self.declare_parameter('prob_hit',         0.70)
-        self.declare_parameter('prob_miss',        0.40)
+        self.declare_parameter('prob_hit',         0.55)
+        self.declare_parameter('prob_miss',        0.55)
         self.declare_parameter('occupancy_thresh', 0.50)
         self.declare_parameter('min_points_per_voxel', 3)
         self.declare_parameter('pose_buffer_size', 200)
-        self.declare_parameter('max_pose_interp_gap', 0.15)
-        self.declare_parameter('max_pose_extrapolation', 0.05)
-        self.declare_parameter('use_nearest_pose_fallback', True)
-        self.declare_parameter('max_pose_nearest_age', 0.10)
+        self.declare_parameter('max_pose_interp_gap', 0.04)
+        self.declare_parameter('max_pose_extrapolation', 0.02)
+        self.declare_parameter('use_nearest_pose_fallback', False)
+        self.declare_parameter('max_pose_nearest_age', 0.02)
         self.declare_parameter('max_fallback_angular_speed_deg', 100.0)
 
         self.voxel_size       = self.get_parameter('voxel_size').value

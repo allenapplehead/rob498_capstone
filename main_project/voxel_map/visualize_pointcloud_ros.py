@@ -116,11 +116,19 @@ def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
     raise KeyError("PointCloud2 has no field '%s'" % field_name)
 
 
-def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1, max_range: float = float('inf')):
+def _iter_xyz(
+    cloud_msg: PointCloud2,
+    stride: int = 1,
+    max_range: float = float('inf'),
+    center_crop_ratio: float = 1.0,
+):
     """Yield filtered (x, y, z) tuples from a PointCloud2 message."""
     data  = bytes(cloud_msg.data)
-    step  = cloud_msg.point_step
-    n_pts = cloud_msg.width * cloud_msg.height
+    step  = int(cloud_msg.point_step)
+    row_step = int(cloud_msg.row_step)
+    width = int(cloud_msg.width)
+    height = int(cloud_msg.height)
+    n_pts = width * height
 
     ox = _get_field_offset(cloud_msg, 'x')
     oy = _get_field_offset(cloud_msg, 'y')
@@ -134,15 +142,40 @@ def _iter_xyz(cloud_msg: PointCloud2, stride: int = 1, max_range: float = float(
             break
 
     if dtype == 7:
-        fmt = 'f'
+        scalar_fmt = 'f'
+        scalar_size = 4
     elif dtype == 8:
-        fmt = 'd'
+        scalar_fmt = 'd'
+        scalar_size = 8
     else:
         raise TypeError("Unsupported PointCloud2 field datatype: %d" % dtype)
 
+    endian_prefix = '>' if cloud_msg.is_bigendian else '<'
+    fmt = endian_prefix + scalar_fmt
+
+    crop = float(center_crop_ratio)
+    if not (0.0 < crop <= 1.0):
+        crop = 1.0
+
+    keep_w = max(1, int(round(width * crop))) if width > 0 else 1
+    keep_h = max(1, int(round(height * crop))) if height > 0 else 1
+    x0 = max(0, (width - keep_w) // 2)
+    x1 = min(width, x0 + keep_w)
+    y0 = max(0, (height - keep_h) // 2)
+    y1 = min(height, y0 + keep_h)
+
     # Use stride to reduce density
     for i in range(0, n_pts, stride):
-        base = i * step
+        if width > 0 and height > 0:
+            row = i // width
+            col = i % width
+            if col < x0 or col >= x1 or row < y0 or row >= y1:
+                continue
+
+        # Respect row layout in PointCloud2; row_step can differ from width * point_step.
+        base = row * row_step + col * step if width > 0 else i * step
+        if base + max(ox, oy, oz) + scalar_size > len(data):
+            continue
         x = struct.unpack_from(fmt, data, base + ox)[0]
         y = struct.unpack_from(fmt, data, base + oy)[0]
         z = struct.unpack_from(fmt, data, base + oz)[0]
@@ -165,13 +198,16 @@ class PointCloudFusionVisualizer(Node):
         self.declare_parameter('output_file', 'pointcloud_fusion.png')
         self.declare_parameter('stride', 40)  # Take 1 in every 20 points
         self.declare_parameter('max_points', 400000)
-        self.declare_parameter('max_range', 1.5)  # Sensor-frame radial cutoff (metres)
+        self.declare_parameter('max_range', 4.0)  # Sensor-frame radial cutoff (metres)
         self.declare_parameter('pose_buffer_size', 200)
-        self.declare_parameter('max_pose_interp_gap', 0.25)
-        self.declare_parameter('max_pose_extrapolation', 0.05)
-        self.declare_parameter('use_nearest_pose_fallback', True)
-        self.declare_parameter('max_pose_nearest_age', 0.20)
+        self.declare_parameter('max_pose_interp_gap', 0.035)
+        self.declare_parameter('max_pose_extrapolation', 0.00)
+        self.declare_parameter('use_nearest_pose_fallback', False)
+        self.declare_parameter('max_pose_nearest_age', 0.00)
         self.declare_parameter('max_fallback_angular_speed_deg', 100.0)
+        self.declare_parameter('allow_invalid_cloud_stamp_fallback', False)
+        self.declare_parameter('require_interpolated_pose', True)
+        self.declare_parameter('center_crop_ratio', 1.0)  # Keep central fraction of cloud in [0,1]
         
         self.output_file = self.get_parameter('output_file').value
         self.stride      = self.get_parameter('stride').value
@@ -183,19 +219,30 @@ class PointCloudFusionVisualizer(Node):
         self.use_nearest_pose_fallback = bool(self.get_parameter('use_nearest_pose_fallback').value)
         self.max_pose_nearest_age = float(self.get_parameter('max_pose_nearest_age').value)
         self.max_fallback_angular_speed_deg = float(self.get_parameter('max_fallback_angular_speed_deg').value)
+        self.allow_invalid_cloud_stamp_fallback = bool(self.get_parameter('allow_invalid_cloud_stamp_fallback').value)
+        self.require_interpolated_pose = bool(self.get_parameter('require_interpolated_pose').value)
+        self.center_crop_ratio = float(self.get_parameter('center_crop_ratio').value)
 
         if self.pose_buffer_size < 2:
             self.pose_buffer_size = 200
-        if self.max_pose_interp_gap <= 0.0:
-            self.max_pose_interp_gap = 0.15
+        if self.max_pose_interp_gap < 0.0:
+            self.max_pose_interp_gap = 0.0
         if self.max_pose_extrapolation < 0.0:
             self.max_pose_extrapolation = 0.05
         if self.max_pose_nearest_age < 0.0:
             self.max_pose_nearest_age = 0.10
         if self.max_fallback_angular_speed_deg <= 0.0:
             self.max_fallback_angular_speed_deg = 100.0
+        if not (0.0 < self.center_crop_ratio <= 1.0):
+            self.center_crop_ratio = 1.0
 
-        self.get_logger().info(f'PointCloud Visualizer started (stride={self.stride}, max_points={self.max_points}).')
+        self.get_logger().info(
+            'PointCloud Visualizer started '
+            f'(stride={self.stride}, max_points={self.max_points}, center_crop_ratio={self.center_crop_ratio:.2f}, '
+            f'max_pose_interp_gap={self.max_pose_interp_gap:.4f}, max_pose_extrapolation={self.max_pose_extrapolation:.4f}, '
+            f'use_nearest_pose_fallback={self.use_nearest_pose_fallback}, allow_invalid_cloud_stamp_fallback={self.allow_invalid_cloud_stamp_fallback}, '
+            f'require_interpolated_pose={self.require_interpolated_pose}).'
+        )
         self.get_logger().info('Accumulating fused points... (Press Ctrl+C to save the map!)')
 
         self._all_points = []
@@ -207,8 +254,11 @@ class PointCloudFusionVisualizer(Node):
             'interp': 0,
             'extrap': 0,
             'fallback': 0,
+            'invalid_stamp': 0,
+            'non_interp_drop': 0,
             'dropped': 0,
         }
+        self._crop_debug_left = 3
         self._pose_stats_last_t = time.monotonic()
 
         qos_profile = QoSProfile(
@@ -247,10 +297,14 @@ class PointCloudFusionVisualizer(Node):
             return
         q /= q_norm
 
+        # Apply 180-degree rotation about camera's own z-axis
+        q_z180 = np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float64)
+        q = _quat_mul(q, q_z180)
+
         p = np.array([pos.x, pos.y, pos.z], dtype=np.float64)
         t = _stamp_to_sec(msg.header.stamp)
         self._pose_buffer.append((t, p, q))
-        self.trajectory.append((pos.x, pos.y, pos.z, ori.x, ori.y, ori.z, ori.w))
+        self.trajectory.append((pos.x, pos.y, pos.z, q[0], q[1], q[2], q[3]))
 
     def _interpolate_pose(self, cloud_t: float):
         if len(self._pose_buffer) == 0:
@@ -335,8 +389,17 @@ class PointCloudFusionVisualizer(Node):
         self._pose_stats['clouds'] += 1
         cloud_t = _stamp_to_sec(cloud_msg.header.stamp)
         if cloud_t <= 0.0 and len(self._pose_buffer) > 0:
+            if not self.allow_invalid_cloud_stamp_fallback:
+                self._pose_stats['invalid_stamp'] += 1
+                self._pose_stats['dropped'] += 1
+                self.get_logger().warn(
+                    'Cloud has invalid timestamp; dropped (allow_invalid_cloud_stamp_fallback=False).',
+                    throttle_duration_sec=1.0,
+                )
+                self._maybe_log_pose_stats()
+                return
             # Some pipelines publish clouds with zero/invalid header stamps.
-            # Fall back to latest pose instead of dropping everything.
+            # Optionally fall back to latest pose.
             p = self._pose_buffer[-1]
             interp = (p[1].copy(), p[2].copy(), 'fallback')
             self.get_logger().warn(
@@ -351,6 +414,12 @@ class PointCloudFusionVisualizer(Node):
             return
 
         trans_arr, q_drone, mode = interp
+        if self.require_interpolated_pose and mode != 'interp':
+            self._pose_stats['non_interp_drop'] += 1
+            self._pose_stats['dropped'] += 1
+            self._maybe_log_pose_stats()
+            return
+
         self._pose_stats[mode] += 1
         self._maybe_log_pose_stats()
 
@@ -358,7 +427,26 @@ class PointCloudFusionVisualizer(Node):
             if len(self._all_points) >= self.max_points:
                 return
 
-        points = list(_iter_xyz(cloud_msg, stride=self.stride, max_range=self.max_range))
+        points = list(
+            _iter_xyz(
+                cloud_msg,
+                stride=self.stride,
+                max_range=self.max_range,
+                center_crop_ratio=self.center_crop_ratio,
+            )
+        )
+
+        if self._crop_debug_left > 0:
+            total_raw = int(cloud_msg.width) * int(cloud_msg.height)
+            crop_pct = 100.0 * float(self.center_crop_ratio)
+            self.get_logger().info(
+                'Crop debug: '
+                f'cloud={int(cloud_msg.width)}x{int(cloud_msg.height)} '
+                f'crop_ratio={self.center_crop_ratio:.3f} (~{crop_pct:.1f}% per axis), '
+                f'stride={self.stride}, kept_after_filters={len(points)}/{total_raw}'
+            )
+            self._crop_debug_left -= 1
+
         if not points:
             return
 
