@@ -94,9 +94,18 @@ class SemanticMapBridgeNode(Node):
 
             # Deserialise and republish
             try:
-                payload      = msgpack.unpackb(raw, raw=False)
-                semantic_map = payload["semantic_map"]
-                json_str     = json.dumps(semantic_map)
+                payload = msgpack.unpackb(raw, raw=False)
+                if "semantic_map" in payload:
+                    semantic_map = payload["semantic_map"]
+                elif "detections" in payload:
+                    # voxel_yolo_zmq_sync.py format: list of {label, x, y, z}
+                    semantic_map = {
+                        d["label"]: [d["x"], d["y"], d["z"]]
+                        for d in payload["detections"]
+                    }
+                else:
+                    raise KeyError("payload missing both 'semantic_map' and 'detections'")
+                json_str = json.dumps(semantic_map)
             except Exception as exc:
                 try:
                     self.get_logger().warn(f"Malformed semantic map payload: {exc}")
