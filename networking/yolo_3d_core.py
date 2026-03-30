@@ -5,7 +5,7 @@ Shared library for YOLO World + stereo 3-D pose estimation.
 
 Imported by:
   - yolo_3d_standalone.py   (offline test with local image files)
-  - yolo_zmq_detector.py    (live pipeline from drone)
+    - yolo_3d_semantic_node.py (live pipeline from drone)
 
 T265 camera constants are sourced from cfg/half_res.yaml (K1, T vector).
 """
@@ -56,6 +56,22 @@ def depth_to_3d(
         Z = forward (depth),  X = right,  Y = down
     """
     Z = (fx * baseline) / disparity
+    X = (u - cx) * Z / fx
+    Y = (v - cy) * Z / fy
+    return X, Y, Z
+
+
+def depth_value_to_3d(
+    u: float,
+    v: float,
+    depth_m: float,
+    fx: float = FOCAL_LENGTH_X,
+    fy: float = FOCAL_LENGTH_Y,
+    cx: float = PRINCIPAL_X,
+    cy: float = PRINCIPAL_Y,
+) -> tuple[float, float, float]:
+    """Back-project pixel (u, v) + metric depth to camera-frame (X, Y, Z)."""
+    Z = depth_m
     X = (u - cx) * Z / fx
     Y = (v - cy) * Z / fy
     return X, Y, Z
@@ -130,6 +146,68 @@ def run_yolo_and_estimate(
             })
 
     # Deduplicate: give indexed suffixes to classes with multiple instances
+    counts = Counter(d["label_class"] for d in detections)
+    seen: dict[str, int] = {}
+    for det in detections:
+        cls = det["label_class"]
+        if counts[cls] > 1:
+            idx = seen.get(cls, 0)
+            det["label"] = f"{cls}_{idx}"
+            seen[cls] = idx + 1
+
+    return detections
+
+
+def run_yolo_and_estimate_from_depth(
+    image: np.ndarray,
+    depth: np.ndarray,
+    model: "YOLOWorld",
+    conf: float,
+) -> list[dict]:
+    """
+    Run YOLO World on *image* and compute 3-D pose for each detection using
+    *depth* (float32 metres, per-pixel metric depth).
+
+    Returns the same schema as run_yolo_and_estimate().
+    """
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+
+    results = model.predict(image, conf=conf, verbose=False)
+    detections = []
+    h_d, w_d = depth.shape[:2]
+
+    for result in results:
+        boxes = result.boxes.xyxy.cpu().numpy()
+        clss = result.boxes.cls.cpu().numpy()
+
+        for box, cls in zip(boxes, clss):
+            x1, y1, x2, y2 = map(int, box)
+            label = model.names[int(cls)]
+
+            roi = depth[max(y1, 0):min(y2, h_d), max(x1, 0):min(x2, w_d)]
+            valid = roi[np.isfinite(roi) & (roi > 0)]
+            if valid.size == 0:
+                continue
+
+            med_depth = float(np.median(valid))
+            u = (x1 + x2) / 2.0
+            v = (y1 + y2) / 2.0
+            X, Y, Z = depth_value_to_3d(u, v, med_depth)
+
+            # Keep key name "disparity" for compatibility with existing visual/print code.
+            detections.append({
+                "label": label,
+                "label_class": label,
+                "box": (x1, y1, x2, y2),
+                "cx_px": u,
+                "cy_px": v,
+                "disparity": med_depth,
+                "X": X,
+                "Y": Y,
+                "Z": Z,
+            })
+
     counts = Counter(d["label_class"] for d in detections)
     seen: dict[str, int] = {}
     for det in detections:
@@ -253,7 +331,7 @@ def depth_colormap(depth: np.ndarray, target_size: tuple | None = None) -> np.nd
 
 
 # ---------------------------------------------------------------------------
-# Wire-format decoding  (used by yolo_zmq_detector / zmq_receiver)
+# Wire-format decoding  (used by yolo_3d_semantic_node / stereo_stream_receiver)
 # ---------------------------------------------------------------------------
 
 def decode_image(data: bytes) -> np.ndarray:

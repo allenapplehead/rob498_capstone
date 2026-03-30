@@ -4,7 +4,7 @@ ROS2 node that streams time-synced rectified stereo images and camera pose
 over ZMQ (PUSH socket) using msgpack serialisation.
 
 Disparity is no longer sent — it is computed on the laptop using Foundation
-Stereo (zmq_foundation_stereo_node.py).
+Stereo (stereo_stream_ros_bridge.py).
 
 Wire format (msgpack dict per frame):
   {

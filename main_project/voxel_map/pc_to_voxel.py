@@ -152,9 +152,9 @@ class VoxelmapImproved(Node):
         self.declare_parameter('max_z',            10)
         
         # Confidence Tuning Parameters
-        self.declare_parameter('prob_hit',         0.575)
+        self.declare_parameter('prob_hit',         0.55)
         self.declare_parameter('prob_miss',        0.40)
-        self.declare_parameter('occupancy_thresh', 0.60)
+        self.declare_parameter('occupancy_thresh', 0.50)
         self.declare_parameter('min_points_per_voxel', 3)
         self.declare_parameter('pose_buffer_size', 200)
         self.declare_parameter('max_pose_interp_gap', 0.15)

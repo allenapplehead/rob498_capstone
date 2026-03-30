@@ -66,9 +66,22 @@ install(PROGRAMS
   networking/save_synced_images.py
   networking/stream_synced_images.py
   networking/semantic_map_bridge.py
-  networking/yolo_zmq_detector.py
+  networking/semantic_map_sender.py
+  networking/stereo_stream_receiver.py
+  networking/yolo_3d_semantic_node.py
   networking/yolo_3d_standalone.py
-  networking/zmq_foundation_stereo_node.py
+  networking/stereo_stream_ros_bridge.py
+  networking/extract_stereo_from_rosbag.py
+  networking/dummy_zmq_stereo_publisher.py
+  networking/voxel_yolo_zmq_sync.py
+  networking/voxel_yolo_zmq_receiver.py
+  DESTINATION lib/${PROJECT_NAME}/
+)
+
+install(PROGRAMS
+  main_project/voxel_map/visualize_voxelmap_ros.py
+  main_project/voxel_map/visualize_pointcloud_ros.py
+  main_project/voxel_map/visualize_first_frame.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
