@@ -460,23 +460,32 @@ class LLMAgentNode(Node):
 
     def _status_cb(self, msg: String) -> None:
         """Listen to the motion planner status and dispatch the next queued goal on completion."""
-        if not msg.data.startswith('DONE'):
-            # Suppress per-waypoint chatter; show planning info and first executing line only
-            if 'Waypoint reached' not in msg.data:
-                self._gui.append(f'  [{msg.data}]\n', 'status')
-            return
-        with self._lock:
-            if not self._nav_active:
-                return
-            self._nav_active = False
-        self.get_logger().info(f'Motion planner reported DONE. Checking queue...')
-        self._gui.append('Agent: Goal reached.\n', 'agent')
-        self._try_dispatch_next()
-        # Re-enable input only if no more goals are being dispatched
-        with self._lock:
-            still_navigating = self._nav_active
-        if not still_navigating:
+        status = msg.data
+        if status.startswith('DONE'):
+            with self._lock:
+                if not self._nav_active:
+                    return
+                self._nav_active = False
+            self.get_logger().info('Motion planner reported DONE. Checking queue...')
+            self._gui.append('Agent: Goal reached.\n', 'agent')
+            self._try_dispatch_next()
+            with self._lock:
+                still_navigating = self._nav_active
+            if not still_navigating:
+                self._gui.set_input_enabled(True)
+        elif status.startswith('FAILED') or status.startswith('ERROR'):
+            with self._lock:
+                if not self._nav_active:
+                    return
+                self._nav_active = False
+                self._goal_queue.clear()
+            self.get_logger().warn(f'Motion planner failed: {status}')
+            self._gui.append(f'Agent: Navigation failed — {status}\nYou can try a new command.\n', 'error')
             self._gui.set_input_enabled(True)
+        else:
+            # Suppress per-waypoint chatter; show planning info and first executing line only
+            if 'Waypoint reached' not in status:
+                self._gui.append(f'  [{status}]\n', 'status')
 
     def _tool_navigate_to_position(self, x: float, y: float, z: float) -> str:
         return self._enqueue_goal('position', float(x), float(y), float(z))

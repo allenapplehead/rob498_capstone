@@ -12,6 +12,13 @@ llm_agent_node.py can subscribe to either source without modification.
 Also accepts the combined voxel+semantic payload from voxel_yolo_zmq_sync.py
 and publishes voxel centres to /voxel_centres as geometry_msgs/PoseArray.
 
+Freeze / unfreeze
+-----------------
+Press Enter in the terminal to toggle between LIVE and FROZEN modes:
+  LIVE   — updates from ZMQ are published as they arrive (default)
+  FROZEN — ZMQ updates are ignored; last received snapshot is re-published
+           at 2 Hz so downstream nodes always have a fresh timestamp
+
 Publications
 ------------
   /semantic_map   (std_msgs/String)         JSON: {"label": [x, y, z], ...}
@@ -31,7 +38,6 @@ Wire format received (msgpack dict):
 import argparse
 import json
 import threading
-
 import msgpack
 import zmq
 import rclpy
@@ -41,7 +47,7 @@ from geometry_msgs.msg import PoseArray, Pose
 
 
 class SemanticMapBridgeNode(Node):
-    """ZMQ PULL → ROS2 /semantic_map bridge."""
+    """ZMQ PULL → ROS2 /semantic_map bridge with press-Enter freeze/unfreeze."""
 
     def __init__(self, zmq_host: str, zmq_port: int) -> None:
         super().__init__("semantic_map_bridge")
@@ -61,6 +67,12 @@ class SemanticMapBridgeNode(Node):
         self._pub        = self.create_publisher(String,    "/semantic_map",  10)
         self._voxel_pub  = self.create_publisher(PoseArray, "/voxel_centres", 10)
 
+        # Freeze state
+        self._lock              = threading.Lock()
+        self._frozen            = False
+        self._frozen_sem_json   = None   # last semantic_map JSON string
+        self._frozen_voxel_pa   = None   # last PoseArray
+
         self._recv_count = 0
         self._running    = True
 
@@ -70,7 +82,22 @@ class SemanticMapBridgeNode(Node):
         )
         self._thread.start()
 
-        self.get_logger().info("SemanticMapBridgeNode ready.")
+        # Timer: re-publishes frozen snapshot at 2 Hz
+        self.create_timer(0.5, self._frozen_republish_cb)
+
+        self.get_logger().info(
+            "SemanticMapBridgeNode ready.  Press Enter to freeze/unfreeze the map."
+        )
+
+    # ------------------------------------------------------------------
+    # Public: toggle freeze (called from main thread)
+    # ------------------------------------------------------------------
+
+    def toggle_freeze(self) -> bool:
+        """Flip frozen state. Returns new state (True = frozen)."""
+        with self._lock:
+            self._frozen = not self._frozen
+            return self._frozen
 
     # ------------------------------------------------------------------
     # ZMQ receive loop (runs in daemon thread)
@@ -78,11 +105,9 @@ class SemanticMapBridgeNode(Node):
 
     def _zmq_recv_loop(self) -> None:
         while self._running:
-            # Blocking recv with a 500 ms timeout so we can check _running
             try:
                 raw = self._sock.recv()
             except zmq.Again:
-                # Timeout — loop back and re-check _running
                 continue
             except zmq.ZMQError as exc:
                 if self._running:
@@ -92,13 +117,12 @@ class SemanticMapBridgeNode(Node):
                         pass
                 break
 
-            # Deserialise and republish
+            # Deserialise
             try:
                 payload = msgpack.unpackb(raw, raw=False)
                 if "semantic_map" in payload:
                     semantic_map = payload["semantic_map"]
                 elif "detections" in payload:
-                    # voxel_yolo_zmq_sync.py format: list of {label, x, y, z}
                     semantic_map = {
                         d["label"]: [d["x"], d["y"], d["z"]]
                         for d in payload["detections"]
@@ -113,12 +137,9 @@ class SemanticMapBridgeNode(Node):
                     pass
                 continue
 
-            msg      = String()
-            msg.data = json_str
-            self._pub.publish(msg)
-
-            # Publish voxel centres if present in payload
+            # Build voxel PoseArray (if present)
             voxel_centres = payload.get("voxel_centres")
+            pa = None
             if voxel_centres:
                 pa = PoseArray()
                 sec, nsec = payload.get("ts", [0, 0])
@@ -131,6 +152,23 @@ class SemanticMapBridgeNode(Node):
                     p.position.y = float(v["y"])
                     p.position.z = float(v["z"])
                     pa.poses.append(p)
+
+            with self._lock:
+                frozen = self._frozen
+                # Always cache the latest snapshot for freeze re-publish
+                self._frozen_sem_json = json_str
+                if pa is not None:
+                    self._frozen_voxel_pa = pa
+
+            if frozen:
+                # Drain ZMQ but don't publish — frozen_republish_cb handles it
+                continue
+
+            # Live mode: publish immediately
+            msg      = String()
+            msg.data = json_str
+            self._pub.publish(msg)
+            if pa is not None:
                 self._voxel_pub.publish(pa)
 
             self._recv_count += 1
@@ -146,12 +184,34 @@ class SemanticMapBridgeNode(Node):
                 pass
 
     # ------------------------------------------------------------------
+    # Frozen re-publish timer (2 Hz)
+    # ------------------------------------------------------------------
+
+    def _frozen_republish_cb(self) -> None:
+        with self._lock:
+            if not self._frozen:
+                return
+            json_str = self._frozen_sem_json
+            pa       = self._frozen_voxel_pa
+
+        if json_str is None:
+            return
+
+        msg      = String()
+        msg.data = json_str
+        self._pub.publish(msg)
+
+        if pa is not None:
+            # Refresh timestamp so downstream nodes don't think data is stale
+            pa.header.stamp = self.get_clock().now().to_msg()
+            self._voxel_pub.publish(pa)
+
+    # ------------------------------------------------------------------
     # Shutdown
     # ------------------------------------------------------------------
 
     def destroy_node(self) -> None:
         self._running = False
-        # Give the recv loop time to notice the flag (at most RCVTIMEO + margin)
         self._thread.join(timeout=1.5)
         self._sock.close()
         self._ctx.term()
@@ -179,8 +239,20 @@ def main() -> None:
     args = parse_args()
     rclpy.init()
     node = SemanticMapBridgeNode(zmq_host=args.host, zmq_port=args.port)
+
+    # ROS2 spins on daemon thread; main thread waits for Enter presses
+    ros_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    ros_thread.start()
+
+    print('\nPress Enter to freeze/unfreeze the map. Ctrl-C to exit.\n')
     try:
-        rclpy.spin(node)
+        while rclpy.ok():
+            input()   # blocks until Enter
+            frozen = node.toggle_freeze()
+            if frozen:
+                print('[FROZEN] map locked — re-publishing last snapshot at 2 Hz')
+            else:
+                print('[LIVE]   resuming live updates from ZMQ')
     except KeyboardInterrupt:
         pass
     finally:

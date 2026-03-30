@@ -36,9 +36,13 @@ from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 import numpy as np
 
 
+_MAX_CUBES = 300   # subsample above this — bar3d is per-call so cap it
+
+
 class PlanVisualizer(Node):
     def __init__(self):
         super().__init__('plan_visualizer')
+        self.declare_parameter('voxel_size', 0.1)
 
         best_effort = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -87,13 +91,23 @@ class PlanVisualizer(Node):
         self._plot(voxels, path, pose)
 
     def _plot(self, voxels, path, drone_pos):
+        vs  = self.get_parameter('voxel_size').value
         fig = plt.figure(figsize=(12, 9))
         ax  = fig.add_subplot(111, projection='3d')
 
-        # --- Entire voxel map first ---
+        # --- Entire voxel map as filled cubes ---
         if voxels:
-            ox, oy, oz = zip(*voxels)
-            ax.scatter(ox, oy, oz, s=3, c='peru', alpha=0.3, label=f'voxels ({len(voxels)})')
+            pts = voxels
+            if len(pts) > _MAX_CUBES:
+                step = len(pts) // _MAX_CUBES
+                pts  = pts[::step]
+            half = vs / 2.0
+            for cx, cy, cz in pts:
+                ax.bar3d(cx - half, cy - half, cz - half,
+                         vs, vs, vs, color='peru', alpha=0.4, shade=True)
+            # invisible scatter for the legend entry
+            ax.scatter([], [], [], s=40, c='peru', alpha=0.6,
+                       label=f'voxels ({len(voxels)})')
 
         # --- Motion plan on top ---
         px = [p[0] for p in path]
