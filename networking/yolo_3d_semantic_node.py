@@ -146,10 +146,12 @@ class YoloDetectorNode(Node):
         self._yaw_offset_rad = np.pi
 
         # -- BEV visualisation -----------------------------------------------
+        self._viz_snapshot: dict | None = None  # written by detection cb, read by timer
         if show:
             plt.ion()
             self._fig    = plt.figure("BEV World Map")
             self._ax_bev = self._fig.add_subplot(111)
+            self.create_timer(0.1, self._viz_cb)  # 10 Hz render loop
 
         # -- Semantic map ROS publisher --------------------------------------
         self._pub_map: String | None = None
@@ -363,60 +365,89 @@ class YoloDetectorNode(Node):
             )
             self._pub_map.publish(msg)
 
-        # Visualisation
+        # Store a snapshot for the viz timer — no blocking GUI calls here.
         if self._show:
-            annotated  = draw_detections(cam_img, detections)
-            depth_bgr  = depth_colormap(depth, (annotated.shape[1], annotated.shape[0]))
-            cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, depth_bgr]))
+            self._viz_snapshot = {
+                "cam_img":    cam_img,
+                "depth":      depth,
+                "detections": detections,
+                "tracks":     list(self._tracks),
+                "traj_x":     list(self._traj_x),
+                "traj_y":     list(self._traj_y),
+                "p_cam":      p_cam.copy(),
+                "rot_cam":    rot_cam,
+                "map_bounds": dict(self._map_bounds) if self._map_bounds else None,
+            }
 
-            # BEV world map
-            ax = self._ax_bev
-            ax.cla()
-            ax.set_title("BEV World Map (X-Y)")
-            ax.set_xlabel("X (m)")
-            ax.set_ylabel("Y (m)")
+    def _viz_cb(self) -> None:
+        """10 Hz timer: render the latest snapshot without blocking detection."""
+        snap = self._viz_snapshot
+        if snap is None:
+            return
 
-            if self._traj_x:
-                ax.plot(self._traj_x, self._traj_y, "r-", alpha=0.5, label="Drone Trajectory")
+        cam_img    = snap["cam_img"]
+        depth      = snap["depth"]
+        detections = snap["detections"]
+        tracks     = snap["tracks"]
+        traj_x     = snap["traj_x"]
+        traj_y     = snap["traj_y"]
+        p_cam      = snap["p_cam"]
+        rot_cam    = snap["rot_cam"]
+        map_bounds = snap["map_bounds"]
 
-            fwd_world = rot_cam.apply(np.array([1.0, 0.0, 0.0]))
-            mag = 0.5
-            ax.arrow(
-                p_cam[0], p_cam[1],
-                fwd_world[0] * mag, fwd_world[1] * mag,
-                head_width=0.3, head_length=0.3, fc="r", ec="r",
-                zorder=5, label="Current Drone",
-            )
-            ax.scatter(p_cam[0], p_cam[1], c="k", marker="o", s=20, zorder=6)
+        # OpenCV annotated image + depth side-by-side
+        annotated = draw_detections(cam_img, detections)
+        depth_bgr = depth_colormap(depth, (annotated.shape[1], annotated.shape[0]))
+        cv2.imshow("YOLO 3-D Detector  [q=quit]", np.hstack([annotated, depth_bgr]))
 
-            for t in self._tracks:
-                if t.confirmed:
-                    ax.scatter(t.kf_x, t.kf_y, c="b", marker="s", s=80, zorder=4)
-                    ax.text(t.kf_x, t.kf_y + 0.1, t.label,
-                            size=10, weight="bold", color="blue", ha="center")
-                else:
-                    ax.scatter(t.kf_x, t.kf_y, c="gray", marker="o", s=30,
-                               alpha=0.5, zorder=3)
+        # BEV world map
+        ax = self._ax_bev
+        ax.cla()
+        ax.set_title("BEV World Map (X-Y)")
+        ax.set_xlabel("X (m)")
+        ax.set_ylabel("Y (m)")
 
-            ax.legend(loc="lower left", prop={"size": 8})
-            ax.grid(True)
+        if traj_x:
+            ax.plot(traj_x, traj_y, "r-", alpha=0.5, label="Drone Trajectory")
 
-            if self._map_bounds and self._traj_x:
-                self._map_bounds["xmin"] = min(self._map_bounds["xmin"], min(self._traj_x) - 2.0)
-                self._map_bounds["xmax"] = max(self._map_bounds["xmax"], max(self._traj_x) + 2.0)
-                self._map_bounds["ymin"] = min(self._map_bounds["ymin"], min(self._traj_y) - 2.0)
-                self._map_bounds["ymax"] = max(self._map_bounds["ymax"], max(self._traj_y) + 2.0)
+        fwd_world = rot_cam.apply(np.array([1.0, 0.0, 0.0]))
+        mag = 0.5
+        ax.arrow(
+            p_cam[0], p_cam[1],
+            fwd_world[0] * mag, fwd_world[1] * mag,
+            head_width=0.3, head_length=0.3, fc="r", ec="r",
+            zorder=5, label="Current Drone",
+        )
+        ax.scatter(p_cam[0], p_cam[1], c="k", marker="o", s=20, zorder=6)
 
-            if self._map_bounds:
-                ax.set_xlim([self._map_bounds["xmin"], self._map_bounds["xmax"]])
-                ax.set_ylim([self._map_bounds["ymin"], self._map_bounds["ymax"]])
-            ax.set_aspect("equal", adjustable="datalim")
+        for t in tracks:
+            if t.confirmed:
+                ax.scatter(t.kf_x, t.kf_y, c="b", marker="s", s=80, zorder=4)
+                ax.text(t.kf_x, t.kf_y + 0.1, t.label,
+                        size=10, weight="bold", color="blue", ha="center")
+            else:
+                ax.scatter(t.kf_x, t.kf_y, c="gray", marker="o", s=30,
+                           alpha=0.5, zorder=3)
 
-            plt.pause(0.001)
+        ax.legend(loc="lower left", prop={"size": 8})
+        ax.grid(True)
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                self.get_logger().info("User quit.")
-                rclpy.shutdown()
+        if map_bounds and traj_x:
+            map_bounds["xmin"] = min(map_bounds["xmin"], min(traj_x) - 2.0)
+            map_bounds["xmax"] = max(map_bounds["xmax"], max(traj_x) + 2.0)
+            map_bounds["ymin"] = min(map_bounds["ymin"], min(traj_y) - 2.0)
+            map_bounds["ymax"] = max(map_bounds["ymax"], max(traj_y) + 2.0)
+
+        if map_bounds:
+            ax.set_xlim([map_bounds["xmin"], map_bounds["xmax"]])
+            ax.set_ylim([map_bounds["ymin"], map_bounds["ymax"]])
+        ax.set_aspect("equal", adjustable="datalim")
+
+        self._fig.canvas.flush_events()
+
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            self.get_logger().info("User quit.")
+            rclpy.shutdown()
 
     def destroy_node(self) -> None:
         if self._show:
