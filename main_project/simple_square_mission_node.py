@@ -23,7 +23,8 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
-HOVER_HEIGHT    = 0.4
+HOVER_HEIGHT    = 0.8
+# HOVER_HEIGHT    = 0.4
 WAYPOINT_RADIUS = 0.20
 YAW_THRESHOLD   = 0.15  # radians (~9°) — must reach this yaw error before advancing
 CONTROL_RATE_HZ = 20
@@ -42,16 +43,39 @@ LAND_STEP       = 0.025
 #   bottom-left (-1,  0.5) outgoing edge → down  (-y) → face -x → 180°
 #   bottom-right(-1, -0.5) outgoing edge → right (+x) → face -y → -90°
 #   top-right   ( 0, -0.5) outgoing edge → up    (+y) → face +x →   0°
+# CORNER_OFFSETS = [
+#     ( 0,   0.5,  None),   # fly to top-left  (hold heading)
+#     ( 0,   0.5,  90.0),   # rotate to  90° in place
+#     (-1,   0.5,  None),   # fly to bottom-left  (hold heading)
+#     (-1,   0.5, 180.0),   # rotate to 180° in place
+#     (-1,  -0.5,  None),   # fly to bottom-right (hold heading)
+#     (-1,  -0.5, -90.0),   # rotate to -90° in place
+#     ( 0,  -0.5,  None),   # fly to top-right (hold heading)
+#     ( 0,  -0.5,   0.0),   # rotate to   0° in place
+# ] * 2                     # two full laps
+
+# flight arena bounds
+# CORNER_OFFSETS = [
+#     ( 0,   1.5,  None),   # fly to top-left  (hold heading)
+#     ( 0,   1.5,  90.0),   # rotate to  90° in place
+#     (-3,   1.5,  None),   # fly to bottom-left  (hold heading)
+#     (-3,   1.5, 180.0),   # rotate to 180° in place
+#     (-3,  -1.5,  None),   # fly to bottom-right (hold heading)
+#     (-3,  -1.5, -90.0),   # rotate to -90° in place
+#     ( 0,  -1.5,  None),   # fly to top-right (hold heading)
+#     ( 0,  -1.5,   0.0),   # rotate to   0° in place
+# ] * 2                     # two full laps
 CORNER_OFFSETS = [
-    ( 0,   0.5,  None),   # fly to top-left  (hold heading)
-    ( 0,   0.5,  90.0),   # rotate to  90° in place
-    (-1,   0.5,  None),   # fly to bottom-left  (hold heading)
-    (-1,   0.5, 180.0),   # rotate to 180° in place
-    (-1,  -0.5,  None),   # fly to bottom-right (hold heading)
-    (-1,  -0.5, -90.0),   # rotate to -90° in place
-    ( 0,  -0.5,  None),   # fly to top-right (hold heading)
-    ( 0,  -0.5,   0.0),   # rotate to   0° in place
+    ( 0,   2,  None),   # fly to top-left  (hold heading)
+    ( 0,   2,  90.0),   # rotate to  90° in place
+    (-4,   2,  None),   # fly to bottom-left  (hold heading)
+    (-4,   2, 180.0),   # rotate to 180° in place
+    (-4,  -2,  None),   # fly to bottom-right (hold heading)
+    (-4,  -2, -90.0),   # rotate to -90° in place
+    ( 0,  -2,  None),   # fly to top-right (hold heading)
+    ( 0,  -2,   0.0),   # rotate to   0° in place
 ] * 2                     # two full laps
+
 
 
 class FlightNode(Node):
