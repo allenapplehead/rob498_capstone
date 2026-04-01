@@ -18,6 +18,9 @@ CMakeLists_save.txt
 # Test output images
 *_output.png
 
+*.html
+main_project/voxel_map/*.png
+
 # bags
 bags/
 
