@@ -155,10 +155,11 @@ class SemanticMapBridgeNode(Node):
 
             with self._lock:
                 frozen = self._frozen
-                # Always cache the latest snapshot for freeze re-publish
-                self._frozen_sem_json = json_str
-                if pa is not None:
-                    self._frozen_voxel_pa = pa
+                if not frozen:
+                    # Only update snapshot while live; once frozen, values are locked
+                    self._frozen_sem_json = json_str
+                    if pa is not None:
+                        self._frozen_voxel_pa = pa
 
             if frozen:
                 # Drain ZMQ but don't publish — frozen_republish_cb handles it
