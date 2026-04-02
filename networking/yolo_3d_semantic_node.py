@@ -373,12 +373,13 @@ class YoloDetectorNode(Node):
             msg.header.stamp = left_msg.header.stamp
             msg.header.frame_id = "world"
             
-            for det in detections:
+            # Publish the persistent world map, not just per-frame detections.
+            for t in confirmed_tracks:
                 detection = Detection()
-                detection.label = det["label"]
-                detection.position.x = float(det["X_w"])
-                detection.position.y = float(det["Y_w"])
-                detection.position.z = float(det["Z_w"])
+                detection.label = t.label
+                detection.position.x = float(t.kf_x)
+                detection.position.y = float(t.kf_y)
+                detection.position.z = float(t.kf_z)
                 msg.detections.append(detection)
             
             self._pub_map.publish(msg)

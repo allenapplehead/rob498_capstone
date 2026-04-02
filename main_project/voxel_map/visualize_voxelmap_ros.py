@@ -15,6 +15,7 @@ from mpl_toolkits.mplot3d import Axes3D
 
 import pathlib
 import sys
+import json
 
 import torch
 import rclpy
@@ -221,32 +222,29 @@ class VoxelMapVisualizer(Node):
             self.get_logger().info('Plotly detected! Generating standalone interactive HTML...')
 
             traces = []
-            thresholds = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+            init_threshold = 0.0
+            filtered = [v for v in self.all_voxels if v[3] >= init_threshold]
+            if filtered:
+                mx, my, mz, mi, mj, mk, mint = self._build_voxel_mesh(filtered, self.voxel_size)
+            else:
+                mx, my, mz, mi, mj, mk, mint = [], [], [], [], [], [], []
 
-            for t in thresholds:
-                filtered = [v for v in self.all_voxels if v[3] >= t]
-                if filtered:
-                    mx, my, mz, mi, mj, mk, mint = self._build_voxel_mesh(filtered, self.voxel_size)
-                else:
-                    mx, my, mz, mi, mj, mk, mint = [], [], [], [], [], [], []
+            traces.append(go.Mesh3d(
+                x=mx, y=my, z=mz,
+                i=mi, j=mj, k=mk,
+                intensity=mint,
+                colorscale='Jet',
+                cmin=0.0, cmax=1.0,
+                showscale=True,
+                colorbar=dict(title='Probability'),
+                name='P >= 0.000',
+                visible=True,
+                opacity=1.0,
+                flatshading=True,
+                lighting=dict(ambient=0.5, diffuse=0.8, specular=0.1),
+            ))
 
-                t_trace = go.Mesh3d(
-                    x=mx, y=my, z=mz,
-                    i=mi, j=mj, k=mk,
-                    intensity=mint,
-                    colorscale='Jet',
-                    cmin=0.0, cmax=1.0,
-                    showscale=(t == 0.0),
-                    colorbar=dict(title='Probability') if t == 0.0 else None,
-                    name=f'P >= {t:.1f}',
-                    visible=(t == 0.0),
-                    opacity=1.0,
-                    flatshading=True,
-                    lighting=dict(ambient=0.5, diffuse=0.8, specular=0.1),
-                )
-                traces.append(t_trace)
-
-            # Camera trajectory + orientation — always visible regardless of slider
+            # Camera trajectory + orientation — always visible regardless of threshold control
             if self.trajectory:
                 tx = [p[0] for p in self.trajectory]
                 ty = [p[1] for p in self.trajectory]
@@ -298,27 +296,10 @@ class VoxelMapVisualizer(Node):
             has_traj = bool(self.trajectory)
             # Number of always-visible traces: 1 (trajectory line) + 3 (X/Y/Z axes) = 4
             n_fixed = 4 if has_traj else 0
-            steps = []
-            for i, t in enumerate(thresholds):
-                vis = [False] * len(thresholds) + [True] * n_fixed
-                vis[i] = True
-                step = dict(
-                    method="update",
-                    args=[{"visible": vis}],
-                    label=f"{t:.1f}"
-                )
-                steps.append(step)
-
-            sliders = [dict(
-                active=0,
-                currentvalue={"prefix": "Min Probability: "},
-                pad={"t": 50},
-                steps=steps
-            )]
+            voxel_payload = [[float(v[0]), float(v[1]), float(v[2]), float(v[3])] for v in self.all_voxels]
             
             pfig.update_layout(
                 title=f"Combined Probabilistic Voxel Map",
-                sliders=sliders,
                 scene=dict(
                     xaxis_title='X (m)',
                     yaxis_title='Y (m)',
@@ -327,8 +308,129 @@ class VoxelMapVisualizer(Node):
                 ),
                 margin=dict(l=0, r=0, b=0, t=50)
             )
-            
-            pfig.write_html(str(out_path_html))
+
+            post_script = f"""
+            (function() {{
+                var gd = document.getElementById('{{plot_id}}');
+                if (!gd) return;
+
+                var fixedCount = {n_fixed};
+                var voxels = {json.dumps(voxel_payload)};
+                var vs = {float(self.voxel_size)};
+                var localTri = [
+                    [0, 1, 2], [0, 2, 3],
+                    [4, 7, 6], [4, 6, 5],
+                    [0, 5, 1], [0, 4, 5],
+                    [2, 6, 7], [2, 7, 3],
+                    [0, 3, 7], [0, 7, 4],
+                    [1, 5, 6], [1, 6, 2]
+                ];
+
+                var wrap = document.createElement('div');
+                wrap.style.margin = '8px 0 12px 0';
+                wrap.style.fontFamily = 'sans-serif';
+                wrap.style.color = '#111';
+
+                var label = document.createElement('label');
+                label.textContent = 'Min Probability: ';
+                label.setAttribute('for', 'min-prob-input');
+
+                var input = document.createElement('input');
+                input.id = 'min-prob-input';
+                input.type = 'number';
+                input.min = '0.0';
+                input.max = '1.0';
+                input.step = 'any';
+                input.value = '0.0';
+                input.style.width = '80px';
+                input.style.marginLeft = '6px';
+
+                var hint = document.createElement('span');
+                hint.textContent = ' (0.0 to 1.0, arbitrary decimal)';
+                hint.style.marginLeft = '8px';
+                hint.style.color = '#444';
+
+                wrap.appendChild(label);
+                wrap.appendChild(input);
+                wrap.appendChild(hint);
+                gd.parentNode.insertBefore(wrap, gd);
+
+                function buildMesh(threshold) {{
+                    var h = vs / 2.0;
+                    var offsets = [
+                        [-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h],
+                        [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]
+                    ];
+
+                    var x = [];
+                    var y = [];
+                    var z = [];
+                    var i = [];
+                    var j = [];
+                    var k = [];
+                    var intensity = [];
+
+                    var voxelCount = 0;
+                    for (var n = 0; n < voxels.length; n++) {{
+                        var v = voxels[n];
+                        if (v[3] < threshold) continue;
+
+                        var base = voxelCount * 8;
+                        for (var c = 0; c < 8; c++) {{
+                            x.push(v[0] + offsets[c][0]);
+                            y.push(v[1] + offsets[c][1]);
+                            z.push(v[2] + offsets[c][2]);
+                            intensity.push(v[3]);
+                        }}
+                        for (var t = 0; t < localTri.length; t++) {{
+                            i.push(base + localTri[t][0]);
+                            j.push(base + localTri[t][1]);
+                            k.push(base + localTri[t][2]);
+                        }}
+                        voxelCount += 1;
+                    }}
+                    return {{x: x, y: y, z: z, i: i, j: j, k: k, intensity: intensity, count: voxelCount}};
+                }}
+
+                function applyThreshold(rawVal) {{
+                    var v = Number(rawVal);
+                    if (!Number.isFinite(v)) return;
+                    v = Math.min(1.0, Math.max(0.0, v));
+                    var mesh = buildMesh(v);
+                    Plotly.restyle(
+                        gd,
+                        {{
+                            x: [mesh.x],
+                            y: [mesh.y],
+                            z: [mesh.z],
+                            i: [mesh.i],
+                            j: [mesh.j],
+                            k: [mesh.k],
+                            intensity: [mesh.intensity],
+                            name: ['P >= ' + v.toFixed(3) + ' (' + mesh.count + ' voxels)']
+                        }},
+                        [0]
+                    );
+
+                    if (fixedCount > 0) {{
+                        var vis = [true];
+                        for (var f = 0; f < fixedCount; f++) {{
+                            vis.push(true);
+                        }}
+                        Plotly.restyle(gd, {{visible: vis}});
+                    }}
+                }}
+
+                var debounceTimer = null;
+                input.addEventListener('input', function() {{
+                    if (debounceTimer) clearTimeout(debounceTimer);
+                    debounceTimer = setTimeout(function() {{ applyThreshold(input.value); }}, 120);
+                }});
+                applyThreshold(input.value);
+            }})();
+            """
+
+            pfig.write_html(str(out_path_html), post_script=post_script)
             self.get_logger().info(f'[OK] Saved interactive probability map to {out_path_html.name}')
             self.get_logger().info('(You can copy this HTML file to any computer and double click it!)')
             

@@ -144,7 +144,7 @@ class VoxelmapImproved(Node):
         #self.declare_parameter('input_topic',      '/points2')
         self.declare_parameter('input_topic',      '/stereo/points')
         self.declare_parameter('min_range',        0.25)
-        self.declare_parameter('max_range',        3)  # sensor-frame radial cutoff (metres)
+        self.declare_parameter('max_range',        2.5)  # sensor-frame radial cutoff (metres)
         # NOTE: min_z and max_z are in the WORLD frame (metres). A small negative
         # min_z (e.g. -0.1) prevents raycasting from erroneously clearing legitimate
         # floor voxels near z=0 and gives a buffer against odometry Z drift.
@@ -152,9 +152,10 @@ class VoxelmapImproved(Node):
         self.declare_parameter('max_z',            10)
         
         # Confidence Tuning Parameters
-        self.declare_parameter('prob_hit',         0.55)
-        self.declare_parameter('prob_miss',        0.55)
-        self.declare_parameter('occupancy_thresh', 0.50)
+        self.declare_parameter('prob_hit',         0.60)
+        self.declare_parameter('prob_miss',        0.25)
+        self.declare_parameter('occupancy_thresh', 0.55)
+        self.declare_parameter('voxel_centres_prob_thresh', 0.8)
         self.declare_parameter('min_points_per_voxel', 3)
         self.declare_parameter('pose_buffer_size', 200)
         self.declare_parameter('max_pose_interp_gap', 0.04)
@@ -172,6 +173,7 @@ class VoxelmapImproved(Node):
         self.prob_hit         = self.get_parameter('prob_hit').value
         self.prob_miss        = self.get_parameter('prob_miss').value
         self.occupancy_thresh = self.get_parameter('occupancy_thresh').value
+        self.voxel_centres_prob_thresh = float(self.get_parameter('voxel_centres_prob_thresh').value)
         self.min_points_per_voxel = int(self.get_parameter('min_points_per_voxel').value)
         self.pose_buffer_size = int(self.get_parameter('pose_buffer_size').value)
         self.max_pose_interp_gap = float(self.get_parameter('max_pose_interp_gap').value)
@@ -271,23 +273,24 @@ class VoxelmapImproved(Node):
 
     def _sanitize_octomap_params(self):
         # OctoMap expects hit updates to increase occupancy and miss updates to decrease it.
-        if not (0.5 < self.prob_hit < 1.0):
-            self.get_logger().warn(
-                f'Invalid prob_hit={self.prob_hit:.3f}; must be in (0.5, 1.0). Resetting to 0.70.'
-            )
-            self.prob_hit = 0.70
+        # if not (0.5 < self.prob_hit < 1.0):
+        #     self.get_logger().warn(
+        #         f'Invalid prob_hit={self.prob_hit:.3f}; must be in (0.5, 1.0). Resetting to 0.70.'
+        #     )
+        #     self.prob_hit = 0.70
 
-        if not (0.0 < self.prob_miss < 0.5):
-            self.get_logger().warn(
-                f'Invalid prob_miss={self.prob_miss:.3f}; must be in (0.0, 0.5). Resetting to 0.40.'
-            )
-            self.prob_miss = 0.40
+        # if not (0.0 < self.prob_miss < 0.5):
+        #     self.get_logger().warn(
+        #         f'Invalid prob_miss={self.prob_miss:.3f}; must be in (0.0, 0.5). Resetting to 0.40.'
+        #     )
+        #     self.prob_miss = 0.40
 
-        if not (0.0 < self.occupancy_thresh < 1.0):
-            self.get_logger().warn(
-                f'Invalid occupancy_thresh={self.occupancy_thresh:.3f}; must be in (0.0, 1.0). Resetting to 0.50.'
-            )
-            self.occupancy_thresh = 0.50
+        # if not (0.0 < self.occupancy_thresh < 1.0):
+        #     self.get_logger().warn(
+        #         f'Invalid occupancy_thresh={self.occupancy_thresh:.3f}; must be in (0.0, 1.0). Resetting to 0.50.'
+        #     )
+        #     self.occupancy_thresh = 0.50
+        pass
 
     def _odom_cb(self, odom_msg: Odometry):
         pos = odom_msg.pose.pose.position
@@ -530,12 +533,14 @@ class VoxelmapImproved(Node):
         msg.header.frame_id = frame_id
 
         for v, p_val in zip(stable_voxels, probs):
-            p = Pose()
-            p.position.x = float(v[0])
-            p.position.y = float(v[1])
-            p.position.z = float(v[2])
-            p.orientation.w = float(p_val)
-            msg.poses.append(p)
+            # Only publish voxel centers with probability above threshold
+            if p_val >= self.voxel_centres_prob_thresh:
+                p = Pose()
+                p.position.x = float(v[0])
+                p.position.y = float(v[1])
+                p.position.z = float(v[2])
+                p.orientation.w = float(p_val)
+                msg.poses.append(p)
 
         self.pub_centres.publish(msg)
 
