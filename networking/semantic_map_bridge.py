@@ -207,49 +207,6 @@ class SemanticMapBridgeNode(Node):
             pa.header.stamp = self.get_clock().now().to_msg()
             self._voxel_pub.publish(pa)
 
-    # ------------------------------------------------------------------
-    # Voxel outlier filter
-    # ------------------------------------------------------------------
-
-    def filter_frozen_voxels(self, radius: float = 0.5, min_neighbors: int = 2) -> int:
-        """
-        Radius-based outlier removal on the frozen voxel snapshot.
-
-        A voxel is *kept* only if at least `min_neighbors` other voxels exist
-        within `radius` metres of it.  Isolated or lightly-connected voxels
-        (e.g. single floating points) are discarded.
-
-        Returns the number of voxels removed.
-        """
-        with self._lock:
-            pa = self._frozen_voxel_pa
-        if pa is None or len(pa.poses) == 0:
-            return 0
-
-        pts = [(p.position.x, p.position.y, p.position.z) for p in pa.poses]
-        r2  = radius * radius
-        keep: list[int] = []
-        for i, (xi, yi, zi) in enumerate(pts):
-            neighbour_count = 0
-            for j, (xj, yj, zj) in enumerate(pts):
-                if i == j:
-                    continue
-                if (xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2 <= r2:
-                    neighbour_count += 1
-                    if neighbour_count >= min_neighbors:
-                        break
-            if neighbour_count >= min_neighbors:
-                keep.append(i)
-
-        removed = len(pts) - len(keep)
-        if removed > 0:
-            new_pa        = PoseArray()
-            new_pa.header = pa.header
-            new_pa.poses  = [pa.poses[i] for i in keep]
-            with self._lock:
-                self._frozen_voxel_pa = new_pa
-
-        return removed
 
     # ------------------------------------------------------------------
     # Shutdown
@@ -296,19 +253,6 @@ def main() -> None:
             frozen = node.toggle_freeze()
             if frozen:
                 print('[FROZEN] map locked — re-publishing last snapshot at 2 Hz')
-
-                # ── Voxel outlier filter ────────────────────────────────
-                # Comment out this block to disable neighbourhood filtering.
-                _FILTER_RADIUS       = 0.5   # metres — search radius
-                _FILTER_MIN_NEIGHBORS = 2    # voxels required within radius
-                _removed = node.filter_frozen_voxels(
-                    radius=_FILTER_RADIUS,
-                    min_neighbors=_FILTER_MIN_NEIGHBORS,
-                )
-                print(f'[FILTER]  removed {_removed} isolated voxel(s) '
-                      f'(radius={_FILTER_RADIUS} m, '
-                      f'min_neighbours={_FILTER_MIN_NEIGHBORS})')
-                # ── end voxel outlier filter ────────────────────────────
 
             else:
                 print('[LIVE]   resuming live updates from ZMQ')
