@@ -143,9 +143,9 @@ class YoloDetectorNode(Node):
         self._traj_x: list[float] = []
         self._traj_y: list[float] = []
         self._map_bounds: dict | None = None
-        self._assoc_dist_m = 2.0
-        self._merge_dist_m = 0.75
-        self._merge_recent_sec = 0.35
+        self._assoc_dist_m = 10.0
+        self._merge_dist_m = 10.0
+        self._merge_recent_sec = 3.5
         self._next_track_uid = 0
         self._yaw_offset_rad = np.pi
         self._viz_should_quit = False
