@@ -87,6 +87,8 @@ install(PROGRAMS
   networking/dummy_zmq_stereo_publisher.py
   networking/voxel_yolo_zmq_sync.py
   networking/voxel_yolo_zmq_receiver.py
+  networking/save_republisher/map_snapshot_saver.py
+  networking/save_republisher/map_snapshot_loader.py
   DESTINATION lib/${PROJECT_NAME}/
 )
 
