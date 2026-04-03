@@ -24,7 +24,8 @@ from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import String
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
-HOVER_HEIGHT    = 0.8
+HOVER_HEIGHT    = 0.8    # height during square survey
+LLM_HEIGHT      = 1.5   # height at origin before handing over to LLM
 # HOVER_HEIGHT    = 0.4
 WAYPOINT_RADIUS = 0.20
 YAW_THRESHOLD   = 0.15  # radians (~9°) — must reach this yaw error before advancing
@@ -99,6 +100,7 @@ class FlightNode(Node):
         self._lock               = threading.Lock()
         self._pose               = None   # latest PoseStamped
         self._mode               = 'IDLE'
+        self._origin             = None   # (x, y, z) of ground at takeoff — never changes
         self._hover              = None   # (x, y, z) captured on launch
         self._waypoints          = []     # list of (x, y, z, yaw)
         self._wp_index           = 0
@@ -151,8 +153,9 @@ class FlightNode(Node):
             raise RuntimeError('No pose received — is redirect_pose.py running?')
         p = pose.pose.position
         with self._lock:
-            self._hover = (p.x, p.y, p.z + HOVER_HEIGHT)
-            self._mode  = 'LAUNCH'
+            self._origin = (p.x, p.y, p.z)
+            self._hover  = (p.x, p.y, p.z + HOVER_HEIGHT)
+            self._mode   = 'LAUNCH'
         self.get_logger().info(f'LAUNCH — hover target {self._hover}')
 
     def start_mission(self):
@@ -245,16 +248,34 @@ class FlightNode(Node):
             hx, hy, hz = hover
             self._publish(hx, hy, hz)
 
+        elif mode == 'RETURN':
+            with self._lock:
+                ox, oy, oz = self._origin
+            tx, ty, tz = ox, oy, oz + LLM_HEIGHT
+            self._publish(tx, ty, tz)
+            if self._dist(tx, ty, tz) < WAYPOINT_RADIUS:
+                with self._lock:
+                    if self._mode == 'RETURN':
+                        self._hover = (tx, ty, tz)
+                        self._mode  = 'READY'
+                        self.get_logger().info(
+                            f'At origin ({tx:.2f}, {ty:.2f}, {tz:.2f}) — '
+                            'waiting for LLM handover.'
+                        )
+
+        elif mode == 'READY':
+            # Hold origin position, waiting for user to press Enter
+            hx, hy, hz = hover
+            self._publish(hx, hy, hz)
+
         elif mode == 'MISSION':
             if wp_index >= len(waypoints):
-                # All waypoints done — transition to HOVER at current position
+                # All waypoints done — fly back to origin at LLM_HEIGHT
                 with self._lock:
-                    if self._mode == 'MISSION':  # guard against race
-                        p = self._pose.pose.position
-                        self._hover = (p.x, p.y, p.z)
-                        self._mode  = 'HOVER'
+                    if self._mode == 'MISSION':
+                        self._mode = 'RETURN'
                         self.get_logger().info(
-                            'Square mission complete — entering HOVER/nav mode.'
+                            'Square mission complete — returning to origin.'
                         )
                 return
             x, y, z, yaw = waypoints[wp_index]
@@ -322,17 +343,24 @@ def main():
         node.start_mission()
         print('>>> Flying square (2 laps). Will auto-enter nav mode when done.\n')
 
-        # 4. Wait for mission to finish and auto-transition to HOVER
+        # 4. Wait for drone to return to origin after survey
+        print('>>> Flying square. Will return to origin when done...\n')
         while True:
             time.sleep(0.2)
             with node._lock:
                 mode = node._mode
-            if mode == 'HOVER':
+            if mode == 'READY':
                 break
-        print('>>> Square mission complete — now in HOVER/nav mode.')
-        print('    LLM agent + motion planner can now issue navigation commands.\n')
+        print('>>> Back at origin (1 m). Square survey complete.')
+        print('    Start the LLM agent and motion planner now.\n')
 
-        # 5. Land when ready
+        # 5. Hand over to LLM
+        input('[PRESS ENTER] to enable LLM navigation...')
+        with node._lock:
+            node._mode = 'HOVER'
+        print('>>> HOVER/nav mode active. LLM agent can now navigate.\n')
+
+        # 6. Land when ready
         input('[PRESS ENTER] to LAND...')
         node.land()
         print('>>> Landing.\n')
