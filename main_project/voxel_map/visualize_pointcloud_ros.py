@@ -496,13 +496,11 @@ class PointCloudFusionVisualizer(Node):
             self.get_logger().warn('No points received. Skipping plot.')
             return
 
-        self.get_logger().info(f'Filtering {len(self._all_points)} fused points using Radius Outlier Removal...')
-        clean_points = filter_radius_outliers(self._all_points, radius=0.3, min_neighbors=5)
-        self.get_logger().info(f'Generating final plots with {len(clean_points)} clean points (removed {len(self._all_points) - len(clean_points)} outliers)...')
+        self.get_logger().info(f'Generating final plots with {len(self._all_points)} fused points...')
         
-        px = [p[0] for p in clean_points]
-        py = [p[1] for p in clean_points]
-        pz = [p[2] for p in clean_points]
+        px = [p[0] for p in self._all_points]
+        py = [p[1] for p in self._all_points]
+        pz = [p[2] for p in self._all_points]
 
         # ---------------------------------------------------------
         # 1. Plotly interactive HTML
@@ -567,7 +565,7 @@ class PointCloudFusionVisualizer(Node):
 
             pfig = go.Figure(data=traces)
             pfig.update_layout(
-                title=f"Fused Pointcloud Map ({len(clean_points)} pts)",
+                title=f"Fused Pointcloud Map ({len(self._all_points)} pts)",
                 scene=dict(xaxis_title='X (m)', yaxis_title='Y (m)', zaxis_title='Z (m)', aspectmode='data'),
                 margin=dict(l=0, r=0, b=0, t=50)
             )

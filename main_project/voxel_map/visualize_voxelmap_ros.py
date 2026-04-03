@@ -32,8 +32,12 @@ class VoxelMapVisualizer(Node):
         self.output_file = self.get_parameter('output_file').value
         self.declare_parameter('voxel_size', 0.25)
         self.voxel_size = self.get_parameter('voxel_size').value
+        
+        self.declare_parameter('min_cluster_size', 10)
+        self.min_cluster_size = self.get_parameter('min_cluster_size').value
 
         self.get_logger().info(
+            f'Visualizer initialized (voxel_size={self.voxel_size}, min_cluster_size={self.min_cluster_size}).\n'
             'Waiting for /voxel_centres and /camera/pose/sample messages... '
             '(Press Ctrl+C when the rosbag finishes to generate the plot!)'
         )
@@ -132,6 +136,53 @@ class VoxelMapVisualizer(Node):
         q_drone = (p[3], p[4], p[5], p[6])
         return self._quat_mul(q_drone, self._Q_CAM_TO_BODY)
 
+    def _prune_voxels(self, voxels, min_cluster_size):
+        """Removes noisy disconnected floating voxels using Connected Component Analysis (DFS)."""
+        if not voxels or min_cluster_size <= 1:
+            return voxels
+            
+        vs = self.voxel_size
+        v_dict = {(v[0], v[1], v[2]): v[3] for v in voxels}
+        visited = set()
+        valid_voxels = []
+        
+        # 26-neighbor grid offsets
+        offsets = []
+        for dx in [-vs, 0, vs]:
+            for dy in [-vs, 0, vs]:
+                for dz in [-vs, 0, vs]:
+                    if dx == 0 and dy == 0 and dz == 0:
+                        continue
+                    offsets.append((dx, dy, dz))
+        
+        for start_node in v_dict.keys():
+            if start_node not in visited:
+                cluster = []
+                stack = [start_node]
+                visited.add(start_node)
+                
+                while stack:
+                    curr = stack.pop()
+                    cluster.append(curr)
+                    cx, cy, cz = curr
+                    for dx, dy, dz in offsets:
+                        # Match the rounding logic used when accumulating voxels
+                        nx, ny, nz = round(cx + dx, 3), round(cy + dy, 3), round(cz + dz, 3)
+                        neighbor = (nx, ny, nz)
+                        if neighbor in v_dict and neighbor not in visited:
+                            visited.add(neighbor)
+                            stack.append(neighbor)
+                            
+                if len(cluster) >= min_cluster_size:
+                    for c in cluster:
+                        valid_voxels.append((c[0], c[1], c[2], v_dict[c]))
+                        
+        pruned_count = len(voxels) - len(valid_voxels)
+        if pruned_count > 0:
+            self.get_logger().info(f'Pruned {pruned_count} noisy floating voxels (clusters < {min_cluster_size}).')
+            
+        return valid_voxels
+
     @staticmethod
     def _build_voxel_mesh(voxels, vs):
         """
@@ -204,7 +255,14 @@ class VoxelMapVisualizer(Node):
             self.get_logger().warn('\nNo voxels were received. Skipping plot generation.')
             return
 
-        self.get_logger().info(f'\nGenerating final 3D plot with {len(self.all_voxels)} points. This might take a moment...')
+        # Prune isolated noise clusters
+        self.all_voxels = self._prune_voxels(self.all_voxels, self.min_cluster_size)
+
+        if not self.all_voxels:
+            self.get_logger().warn('\nAll voxels were pruned as noise. Skipping plot generation.')
+            return
+
+        self.get_logger().info(f'\nGenerating final 3D plot with {len(self.all_voxels)} valid points. This might take a moment...')
 
         vx = [v[0] for v in self.all_voxels]
         vy = [v[1] for v in self.all_voxels]
