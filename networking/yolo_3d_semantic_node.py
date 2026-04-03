@@ -526,7 +526,7 @@ def main() -> None:
     rclpy.init()
     node = YoloDetectorNode(
         model_path=args.model,
-        classes=args.classes.split(),
+        classes=args.classes.split(";"),
         conf=args.conf,
         show=args.show,
         send=not args.no_send,
