@@ -76,7 +76,7 @@ CORNER_OFFSETS = [
     (-4,  -2, -90.0),   # rotate to -90° in place
     ( 0,  -2,  None),   # fly to top-right (hold heading)
     ( 0,  -2,   0.0),   # rotate to   0° in place
-]                     # one full lap
+]                 # one full lap
 
 
 
