@@ -109,6 +109,17 @@ def transform_point(p, trans, rot):
 # PointCloud2 parsing
 # ---------------------------------------------------------------------------
 
+from scipy.spatial import cKDTree
+def filter_radius_outliers(points, radius=0.3, min_neighbors=5):
+    tree = cKDTree(points)
+    # Query how many neighbors each point has within 'radius'
+    # It returns a list of lists (neighbors for each point)
+    neighbors = tree.query_ball_point(points, r=radius)
+    
+    # Keep points that have at least min_neighbors (including themselves)
+    clean_points = [p for p, n in zip(points, neighbors) if len(n) >= min_neighbors]
+    return clean_points
+
 def _get_field_offset(cloud_msg: PointCloud2, field_name: str) -> int:
     for f in cloud_msg.fields:
         if f.name == field_name:
@@ -485,11 +496,13 @@ class PointCloudFusionVisualizer(Node):
             self.get_logger().warn('No points received. Skipping plot.')
             return
 
-        self.get_logger().info(f'Generating final plots with {len(self._all_points)} fused points...')
+        self.get_logger().info(f'Filtering {len(self._all_points)} fused points using Radius Outlier Removal...')
+        clean_points = filter_radius_outliers(self._all_points, radius=0.3, min_neighbors=5)
+        self.get_logger().info(f'Generating final plots with {len(clean_points)} clean points (removed {len(self._all_points) - len(clean_points)} outliers)...')
         
-        px = [p[0] for p in self._all_points]
-        py = [p[1] for p in self._all_points]
-        pz = [p[2] for p in self._all_points]
+        px = [p[0] for p in clean_points]
+        py = [p[1] for p in clean_points]
+        pz = [p[2] for p in clean_points]
 
         # ---------------------------------------------------------
         # 1. Plotly interactive HTML
@@ -554,7 +567,7 @@ class PointCloudFusionVisualizer(Node):
 
             pfig = go.Figure(data=traces)
             pfig.update_layout(
-                title=f"Fused Pointcloud Map ({len(self._all_points)} pts)",
+                title=f"Fused Pointcloud Map ({len(clean_points)} pts)",
                 scene=dict(xaxis_title='X (m)', yaxis_title='Y (m)', zaxis_title='Z (m)', aspectmode='data'),
                 margin=dict(l=0, r=0, b=0, t=50)
             )
