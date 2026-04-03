@@ -70,7 +70,7 @@ class LiveVisualizerNode(Node):
         self._sem_map = {}          # {label: [x, y, z] or None}
 
         self.create_subscription(PoseArray,   '/voxel_centres',             self._voxel_cb,  reliable)
-        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,   best_effort)
+        self.create_subscription(PoseStamped, '/mavros/vision_pose/pose', self._pose_cb,   best_effort)
         self.create_subscription(Path,        '/motion_planner/path',       self._path_cb,   reliable)
         self.create_subscription(String,      '/semantic_map',              self._map_cb,    reliable)
         self.create_subscription(PoseStamped, '/motion_planner/goal',       self._goal_cb,   reliable)

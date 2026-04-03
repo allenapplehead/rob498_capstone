@@ -69,7 +69,7 @@ class NavCommNode(Node):
             depth=10,
         )
 
-        self.create_subscription(PoseStamped, 'mavros/local_position/pose',
+        self.create_subscription(PoseStamped, '/mavros/vision_pose/pose',
                                  self._pose_cb, qos_be)
         self.create_subscription(String, '/motion_planner/status',
                                  self._status_cb, qos_rel)
