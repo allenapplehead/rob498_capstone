@@ -30,6 +30,7 @@ Wire format received (msgpack dict):
 
 import argparse
 import json
+import sys
 import threading
 import msgpack
 import zmq
@@ -232,9 +233,26 @@ def main() -> None:
     args = parse_args()
     rclpy.init()
     node = SemanticMapBridgeNode(zmq_host=args.host, zmq_port=args.port)
+
+    # ROS2 spins on daemon thread; main thread waits for Enter presses
+    ros_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    ros_thread.start()
+
+    sys.stdout.write('\nPress Enter to freeze/unfreeze the semantic and voxel maps. Ctrl-C to exit.\n\n')
+    sys.stdout.flush()
+    node.get_logger().info('Press Enter to freeze/unfreeze the semantic and voxel maps.')
     try:
-        rclpy.spin(node)
+        while rclpy.ok():
+            input()   # blocks until Enter
+            frozen = node.toggle_freeze()
+            if frozen:
+                sys.stdout.write('[FROZEN] semantic map and voxel map locked — no updates to either\n')
+            else:
+                sys.stdout.write('[LIVE]   resuming live updates from ZMQ\n')
+            sys.stdout.flush()
     except KeyboardInterrupt:
+        pass
+    except EOFError:
         pass
     finally:
         node.destroy_node()
