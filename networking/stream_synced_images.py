@@ -88,7 +88,8 @@ class StreamSyncedImages(Node):
         self._sync_count = 0
 
         # Flag to flip yaw 180 degrees if we are using the mavros vision pose
-        self._apply_yaw_flip = (pose_topic == "/mavros/vision_pose/pose")
+        # self._apply_yaw_flip = (pose_topic == "/mavros/vision_pose/pose")
+        self._apply_yaw_flip = False
 
         # Pose buffer: deque of (timestamp_ns: int, pose: dict) sorted by time.
         # Keeps the last N poses so we can find the closest one to an image stamp.
