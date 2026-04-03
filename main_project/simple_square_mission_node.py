@@ -21,6 +21,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from geometry_msgs.msg import PoseStamped
+from std_msgs.msg import String
 
 # ── Tuning ────────────────────────────────────────────────────────────────────
 HOVER_HEIGHT    = 0.8
@@ -89,15 +90,23 @@ class FlightNode(Node):
             depth=10,
         )
 
-        self._lock       = threading.Lock()
-        self._pose       = None        # latest PoseStamped
-        self._mode       = 'IDLE'
-        self._hover      = None        # (x, y, z) captured on launch
-        self._waypoints  = []          # list of (x, y, z, yaw)
-        self._wp_index   = 0
-        self._landing_z  = None
+        qos_rel = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+        )
+
+        self._lock               = threading.Lock()
+        self._pose               = None   # latest PoseStamped
+        self._mode               = 'IDLE'
+        self._hover              = None   # (x, y, z) captured on launch
+        self._waypoints          = []     # list of (x, y, z, yaw)
+        self._wp_index           = 0
+        self._landing_z          = None
+        self._planner_executing  = False  # True while fast_motion_planner owns setpoints
 
         self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb, qos_be)
+        self.create_subscription(String, '/motion_planner/status', self._status_cb, qos_rel)
         self._pub = self.create_publisher(PoseStamped, 'mavros/setpoint_position/local', 10)
         self.create_timer(1.0 / CONTROL_RATE_HZ, self._tick)
 
@@ -106,6 +115,21 @@ class FlightNode(Node):
     def _pose_cb(self, msg: PoseStamped):
         with self._lock:
             self._pose = msg
+
+    def _status_cb(self, msg: String):
+        status = msg.data
+        with self._lock:
+            if 'EXECUTING' in status:
+                if not self._planner_executing:
+                    self.get_logger().info('Motion planner EXECUTING — ceding setpoints.')
+                self._planner_executing = True
+            elif any(k in status for k in ('DONE', 'FAILED', 'ERROR')):
+                if self._planner_executing:
+                    self.get_logger().info('Motion planner idle — resuming hover.')
+                    if self._pose is not None:
+                        p = self._pose.pose.position
+                        self._hover = (p.x, p.y, p.z)
+                self._planner_executing = False
 
     def _get_pose(self):
         with self._lock:
@@ -201,11 +225,12 @@ class FlightNode(Node):
 
     def _tick(self):
         with self._lock:
-            mode      = self._mode
-            hover     = self._hover
-            waypoints = self._waypoints
-            wp_index  = self._wp_index
-            landing_z = self._landing_z
+            mode               = self._mode
+            hover              = self._hover
+            waypoints          = self._waypoints
+            wp_index           = self._wp_index
+            landing_z          = self._landing_z
+            planner_executing  = self._planner_executing
 
         if mode == 'IDLE' or not self.pose_valid():
             return
@@ -214,10 +239,23 @@ class FlightNode(Node):
             hx, hy, hz = hover
             self._publish(hx, hy, hz)
 
+        elif mode == 'HOVER':
+            if planner_executing:
+                return  # motion planner is publishing its own setpoints — stay silent
+            hx, hy, hz = hover
+            self._publish(hx, hy, hz)
+
         elif mode == 'MISSION':
             if wp_index >= len(waypoints):
-                x, y, z, yaw = waypoints[-1]
-                self._publish(x, y, z, yaw)
+                # All waypoints done — transition to HOVER at current position
+                with self._lock:
+                    if self._mode == 'MISSION':  # guard against race
+                        p = self._pose.pose.position
+                        self._hover = (p.x, p.y, p.z)
+                        self._mode  = 'HOVER'
+                        self.get_logger().info(
+                            'Square mission complete — entering HOVER/nav mode.'
+                        )
                 return
             x, y, z, yaw = waypoints[wp_index]
             self._publish(x, y, z, yaw)
@@ -266,9 +304,10 @@ def main():
     print('='*50 + '\n')
 
     try:
+        import time
+
         # 1. Wait for pose
         print('Waiting for pose...')
-        import time
         while not node.pose_valid():
             time.sleep(0.1)
         print('Pose received.\n')
@@ -278,12 +317,22 @@ def main():
         node.launch()
         print('>>> Ascending. Wait until stable.\n')
 
-        # 3. Start mission
+        # 3. Start square mission
         input('[PRESS ENTER] once stable to start square mission...')
         node.start_mission()
-        print('>>> Flying square (2 laps).\n')
+        print('>>> Flying square (2 laps). Will auto-enter nav mode when done.\n')
 
-        # 4. Land
+        # 4. Wait for mission to finish and auto-transition to HOVER
+        while True:
+            time.sleep(0.2)
+            with node._lock:
+                mode = node._mode
+            if mode == 'HOVER':
+                break
+        print('>>> Square mission complete — now in HOVER/nav mode.')
+        print('    LLM agent + motion planner can now issue navigation commands.\n')
+
+        # 5. Land when ready
         input('[PRESS ENTER] to LAND...')
         node.land()
         print('>>> Landing.\n')
