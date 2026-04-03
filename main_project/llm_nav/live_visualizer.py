@@ -49,7 +49,7 @@ class LiveVisualizerNode(Node):
 
     def __init__(self):
         super().__init__('live_visualizer')
-        self.declare_parameter('voxel_size', 0.1)
+        self.declare_parameter('voxel_size', 0.25)
 
         best_effort = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,

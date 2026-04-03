@@ -204,7 +204,7 @@ class FakeEnvironmentNode(Node):
         # ---- Publishers ----
         self._pub_map    = self.create_publisher(String,      '/semantic_map',              reliable)
         self._pub_pose   = self.create_publisher(PoseStamped, 'mavros/local_position/pose', sensor)
-        self._pub_voxels = self.create_publisher(PoseArray,   '/voxel_centress',             reliable)
+        self._pub_voxels = self.create_publisher(PoseArray,   '/voxel_centres',             reliable)
 
         # ---- Subscribers ----
         # Follow the motion planner's setpoints to simulate the drone flying
