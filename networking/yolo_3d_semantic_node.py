@@ -22,8 +22,10 @@ Usage:
 """
 
 import argparse
+import copy
 import sys
 import os
+import threading
 
 import cv2
 import numpy as np
@@ -81,7 +83,8 @@ def imgmsg_to_cv2(msg: Image) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 class Track:
-    def __init__(self, label: str, x: float, y: float, z: float, ts: float):
+    def __init__(self, uid: int, label: str, x: float, y: float, z: float, ts: float):
+        self.uid = uid
         self.label = label
         self.history = [(x, y, z, ts)]
         self.confirmed = False
@@ -143,8 +146,13 @@ class YoloDetectorNode(Node):
         self._assoc_dist_m = 2.0
         self._merge_dist_m = 0.75
         self._merge_recent_sec = 0.35
+        self._next_track_uid = 0
         self._yaw_offset_rad = np.pi
         self._viz_should_quit = False
+        self._freeze_lock = threading.Lock()
+        self._semantic_frozen = False
+        self._frozen_tracks: list[Track] | None = None
+        self._freeze_stop = False
 
         # -- Combined visualisation ------------------------------------------
         self._viz_snapshot: dict | None = None  # written by detection cb, read by timer
@@ -186,10 +194,60 @@ class YoloDetectorNode(Node):
             "Subscribed to /camera/left/image_rect, /stereo/depth, /camera/pose/sample"
         )
 
+        self._freeze_thread = threading.Thread(
+            target=self._freeze_input_loop,
+            daemon=True,
+            name="semantic_map_freeze_input",
+        )
+        self._freeze_thread.start()
+
     def _on_viz_keypress(self, event) -> None:
         """Allow quitting from the matplotlib figure with the q key."""
         if event.key == "q":
             self._viz_should_quit = True
+
+    def _freeze_input_loop(self) -> None:
+        self.get_logger().info("Press Enter in this terminal to freeze/unfreeze the semantic map.")
+        while not self._freeze_stop:
+            try:
+                input()
+            except EOFError:
+                return
+            self._toggle_semantic_freeze()
+
+    def _toggle_semantic_freeze(self) -> None:
+        with self._freeze_lock:
+            self._semantic_frozen = not self._semantic_frozen
+            if self._semantic_frozen:
+                # Snapshot the current semantic map. Internal tracking keeps running,
+                # but published /visualized map content stays fixed until unfreeze.
+                self._frozen_tracks = copy.deepcopy([t for t in self._tracks if t.confirmed])
+            else:
+                self._frozen_tracks = None
+            frozen = self._semantic_frozen
+
+        if frozen:
+            self.get_logger().info("Semantic map frozen. Tracking continues internally; published map stays static.")
+        else:
+            self.get_logger().info("Semantic map unfrozen. Resuming live map updates.")
+
+    @staticmethod
+    def _label_with_instance_ids(tracks: list[Track]) -> dict[int, str]:
+        """Assign label suffixes only when a class has multiple active tracks."""
+        grouped: dict[str, list[Track]] = {}
+        for t in tracks:
+            grouped.setdefault(t.label, []).append(t)
+
+        out: dict[int, str] = {}
+        for base_label, group in grouped.items():
+            if len(group) == 1:
+                out[group[0].uid] = base_label
+                continue
+
+            # Stable ordering keeps suffixes deterministic frame-to-frame.
+            for idx, t in enumerate(sorted(group, key=lambda tr: tr.uid)):
+                out[t.uid] = f"{base_label}_{idx}"
+        return out
 
     # ------------------------------------------------------------------
 
@@ -226,7 +284,10 @@ class YoloDetectorNode(Node):
         # YOLO World + 3-D estimation directly from metric depth
         detections = run_yolo_and_estimate_from_depth(cam_img, depth, self._model, self._conf)
 
-        # --- Transform detected objects to World Frame ---
+        with self._freeze_lock:
+            semantic_frozen = self._semantic_frozen
+            frozen_tracks = self._frozen_tracks
+
         p  = pose_msg.pose.pose.position
         q  = pose_msg.pose.pose.orientation
         p_cam   = np.array([p.x, p.y, p.z])
@@ -234,6 +295,14 @@ class YoloDetectorNode(Node):
         # The robot heading is offset by 180 deg around Z relative to our world frame.
         # Correct orientation only; keep position unchanged.
         rot_cam = R.from_euler("z", self._yaw_offset_rad) * rot_cam_raw
+
+        if not self._traj_x or np.hypot(
+            p_cam[0] - self._traj_x[-1], p_cam[1] - self._traj_y[-1]
+        ) > 0.05:
+            self._traj_x.append(p_cam[0])
+            self._traj_y.append(p_cam[1])
+
+        self._received += 1
 
         # Initialise map limits on first pose
         if self._map_bounds is None:
@@ -243,12 +312,6 @@ class YoloDetectorNode(Node):
                 "ymin": p_cam[1] - 5.0,
                 "ymax": p_cam[1] + 5.0,
             }
-
-        if not self._traj_x or np.hypot(
-            p_cam[0] - self._traj_x[-1], p_cam[1] - self._traj_y[-1]
-        ) > 0.05:
-            self._traj_x.append(p_cam[0])
-            self._traj_y.append(p_cam[1])
 
         for det in detections:
             # Optical frame (+X right, +Y down, +Z forward) →
@@ -305,8 +368,10 @@ class YoloDetectorNode(Node):
                     for t in self._tracks
                 )
                 if not too_close:
+                    new_uid = self._next_track_uid
+                    self._next_track_uid += 1
                     self._tracks.append(
-                        Track(det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time)
+                        Track(new_uid, det["label_class"], det["X_w"], det["Y_w"], det["Z_w"], curr_time)
                     )
 
         # Merge duplicate tracks that drift too close
@@ -354,9 +419,11 @@ class YoloDetectorNode(Node):
             if t.confirmed or (curr_time - t.last_ts < 1.0)
         ]
 
-        self._received += 1
-
         confirmed_tracks = [t for t in self._tracks if t.confirmed]
+
+        with self._freeze_lock:
+            output_tracks = copy.deepcopy(self._frozen_tracks) if semantic_frozen and self._frozen_tracks is not None else confirmed_tracks
+
         # self.get_logger().info(
         #     f"[{self._received:>6}] ts={sec}_{nanosec:09d} | "
         #     f"pose=({p_cam[0]:+.2f},{p_cam[1]:+.2f},{p_cam[2]:+.2f}) | "
@@ -372,11 +439,13 @@ class YoloDetectorNode(Node):
             msg = SemanticDetections()
             msg.header.stamp = left_msg.header.stamp
             msg.header.frame_id = "world"
+
+            track_labels = self._label_with_instance_ids(output_tracks)
             
             # Publish the persistent world map, not just per-frame detections.
-            for t in confirmed_tracks:
+            for t in output_tracks:
                 detection = Detection()
-                detection.label = t.label
+                detection.label = track_labels.get(t.uid, t.label)
                 detection.position.x = float(t.kf_x)
                 detection.position.y = float(t.kf_y)
                 detection.position.z = float(t.kf_z)
@@ -386,11 +455,12 @@ class YoloDetectorNode(Node):
 
         # Store a snapshot for the viz timer — no blocking GUI calls here.
         if self._show:
+            viz_tracks = copy.deepcopy(output_tracks)
             self._viz_snapshot = {
                 "cam_img":    cam_img,
                 "depth":      depth,
                 "detections": detections,
-                "tracks":     list(self._tracks),
+                "tracks":     viz_tracks,
                 "traj_x":     list(self._traj_x),
                 "traj_y":     list(self._traj_y),
                 "p_cam":      p_cam.copy(),
@@ -418,6 +488,7 @@ class YoloDetectorNode(Node):
         depth      = snap["depth"]
         detections = snap["detections"]
         tracks     = snap["tracks"]
+        track_labels = self._label_with_instance_ids(tracks)
         traj_x     = snap["traj_x"]
         traj_y     = snap["traj_y"]
         p_cam      = snap["p_cam"]
@@ -461,9 +532,10 @@ class YoloDetectorNode(Node):
         ax.scatter(p_cam[0], p_cam[1], c="k", marker="o", s=20, zorder=6)
 
         for t in tracks:
+            display_label = track_labels.get(t.uid, t.label)
             if t.confirmed:
                 ax.scatter(t.kf_x, t.kf_y, c="b", marker="s", s=80, zorder=4)
-                ax.text(t.kf_x, t.kf_y + 0.1, t.label,
+                ax.text(t.kf_x, t.kf_y + 0.1, display_label,
                         size=10, weight="bold", color="blue", ha="center")
             else:
                 ax.scatter(t.kf_x, t.kf_y, c="gray", marker="o", s=30,
@@ -487,6 +559,7 @@ class YoloDetectorNode(Node):
         self._fig.canvas.flush_events()
 
     def destroy_node(self) -> None:
+        self._freeze_stop = True
         if self._show:
             plt.close(self._fig)
         super().destroy_node()
