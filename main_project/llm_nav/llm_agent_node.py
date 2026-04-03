@@ -197,7 +197,7 @@ class LLMAgentNode(Node):
         self._q   = event_queue
 
         # ---- Parameters ----
-        self.declare_parameter('goal_z_offset',   0.5)
+        self.declare_parameter('goal_z_offset',   1)
         self.declare_parameter('planning_bounds', [-5.0, 5.0, -5.0, 5.0, 0.0, 3.0])
         self._z_offset        = self.get_parameter('goal_z_offset').value
         self._planning_bounds = self.get_parameter('planning_bounds').value

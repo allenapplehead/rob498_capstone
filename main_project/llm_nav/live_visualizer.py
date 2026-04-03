@@ -168,9 +168,9 @@ def main(args=None):
                 half = vs / 2.0
                 for cx, cy, cz in pts:
                     ax.bar3d(cx - half, cy - half, cz - half,
-                             vs, vs, vs, color='peru', alpha=0.4, shade=True)
+                             vs, vs, vs, color='navy', alpha=0.4, shade=True)
                 # invisible point for legend
-                ax.scatter([], [], [], s=20, c='peru', alpha=0.6,
+                ax.scatter([], [], [], s=20, c='navy', alpha=0.6,
                            label=f'obstacles ({len(voxels)})')
 
             # --- Goal (shown immediately on LLM dispatch) ------------------
