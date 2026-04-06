@@ -160,21 +160,4 @@ DRONE_TOOLS = [
         ),
         parameters={"type": "object", "properties": {}},
     ),
-    make_tool(
-        name="add_detection_class",
-        description=(
-            "Tell the YOLO detector to start looking for a new object class. "
-            "Call this when navigate_to fails because the object is not yet in the map."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "label": {
-                    "type": "string",
-                    "description": "The object class name to add (e.g. 'apple').",
-                }
-            },
-            "required": ["label"],
-        },
-    ),
 ]

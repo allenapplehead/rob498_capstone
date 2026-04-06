@@ -8,7 +8,6 @@ subscribes to:
 
 publishes to:
   /motion_planner/goal           (geometry_msgs/PoseStamped)  Navigation goal
-  /yolo_detector/set_classes     (std_msgs/String)       JSON list of classes
   /llm_agent/status              (std_msgs/String)       Status text
 
 params:
@@ -146,7 +145,6 @@ Rules:
   sequencing; each leg starts automatically when the previous one finishes.
 - BEFORE calling navigate_to_position, verify the coordinate is inside the planning
   volume above. If it is outside, refuse and explain why without calling any tool.
-- If an object is not in the list, call add_detection_class(label) and then navigate_to.
 - If the user asks what is visible, call list_objects().
 - If the user asks where the drone is or its current position, call get_drone_position() — do NOT guess from context.
 - Keep replies concise.
@@ -208,9 +206,8 @@ class LLMAgentNode(Node):
         self.create_subscription(String,      '/motion_planner/status',   self._status_cb, reliable_qos)
 
         # publishers
-        self._pub_goal    = self.create_publisher(PoseStamped, '/motion_planner/goal',       10)
-        self._pub_classes = self.create_publisher(String,      '/yolo_detector/set_classes', 10)
-        self._pub_status  = self.create_publisher(String,      '/llm_agent/status',          10)
+        self._pub_goal   = self.create_publisher(PoseStamped, '/motion_planner/goal', 10)
+        self._pub_status = self.create_publisher(String,      '/llm_agent/status',   10)
 
         # event timer (polls the GUI queue)
         self.create_timer(0.05, self._poll_queue)
@@ -370,8 +367,6 @@ class LLMAgentNode(Node):
             return self._tool_list_objects()
         if name == 'get_drone_position':
             return self._tool_get_drone_position()
-        if name == 'add_detection_class':
-            return self._tool_add_class(args.get('label', ''))
         return f'Unknown tool: {name}'
 
     def _enqueue_goal(self, label: str, x: float, y: float, z: float) -> str:
@@ -478,14 +473,6 @@ class LLMAgentNode(Node):
         if not sem_map:
             return 'No objects detected yet.'
         return 'Objects in scene:\n' + self._format_map(sem_map)
-
-    def _tool_add_class(self, label: str) -> str:
-        with self._lock:
-            classes = list(set(list(self._semantic_map.keys()) + [label]))
-        msg = String()
-        msg.data = json.dumps(classes)
-        self._pub_classes.publish(msg)
-        return f"Added '{label}' to detection classes: {classes}"
 
     # helper functions
 
