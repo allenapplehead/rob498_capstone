@@ -1,16 +1,6 @@
 """
-agent_utils.py
-==============
-LLM API client for the drone LLM agent.
-
-Wraps the OpenRouter API (OpenAI-compatible) and provides helpers for
-tool-calling conversations.  Intentionally standalone — does not import
-from vlm_utils.py.
-
-Requirements
-------------
-  pip install openai python-dotenv
-  OPENROUTER_API_KEY must be set in a .env file or environment variable.
+LLM api client wraps the OpenRouter API (OpenAI-compatible) and provides helpers for
+tool calling conversations
 """
 
 import json
@@ -23,20 +13,7 @@ from openai import OpenAI
 
 class LLMClient:
     """
-    Thin wrapper around the OpenRouter API for tool-calling conversations.
-
-    Usage
-    -----
-    client = LLMClient()
-
-    # Plain text chat
-    reply = client.chat([{"role": "user", "content": "Hello!"}])
-
-    # Chat with tool definitions
-    completion = client.chat_with_tools(messages, tools)
-    tool_calls = client.extract_tool_calls(completion)
-    for tc in tool_calls:
-        print(tc["name"], tc["arguments"])
+    wrapper around the OpenRouter API
     """
 
     # nvidia/nemotron-3-super-120b-a12b:free is good
@@ -53,9 +30,7 @@ class LLMClient:
         )
         self.model = model
 
-    # ------------------------------------------------------------------
-    # Core calls
-    # ------------------------------------------------------------------
+    # core calls
 
     def chat_with_tools(
         self,
@@ -66,8 +41,8 @@ class LLMClient:
         """
         Send messages with tool definitions and return the raw completion.
 
-        Parameters
-        ----------
+        params:
+
         messages    : list of OpenAI-format message dicts
         tools       : list of OpenAI-format tool dicts (type="function")
         tool_choice : "auto" | "required" — "required" forces at least one tool call
@@ -90,17 +65,13 @@ class LLMClient:
         )
         return completion.choices[0].message.content or ""
 
-    # ------------------------------------------------------------------
-    # Tool-call helpers
-    # ------------------------------------------------------------------
+    # tool call helper funcs:
 
     def extract_tool_calls(self, completion) -> List[Dict[str, Any]]:
         """
         Extract tool calls from a completion.
 
-        Returns
-        -------
-        list of {"name": str, "arguments": dict, "id": str}
+        Returns a list of {"name": str, "arguments": dict, "id": str}
         Empty list if the model replied with plain text instead.
         """
         msg = completion.choices[0].message
@@ -125,9 +96,7 @@ class LLMClient:
         return completion.choices[0].message.content
 
 
-# ------------------------------------------------------------------
-# Tool definition helpers
-# ------------------------------------------------------------------
+# tool definition helper
 
 def make_tool(name: str, description: str, parameters: Dict) -> Dict:
     """Convenience builder for an OpenAI-format tool definition."""

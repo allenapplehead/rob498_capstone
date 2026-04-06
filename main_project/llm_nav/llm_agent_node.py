@@ -1,42 +1,21 @@
 #!/usr/bin/env python3
 """
-llm_agent_node.py
-=================
-ROS2 node that provides a Tkinter chat GUI for natural-language drone control.
+node that makes a tkinter chat GUI for interfacing with the LLM agent
 
-The user types a command such as "fly to the apple". The LLM (via OpenRouter)
-interprets the command and calls one or more tools:
-
-  navigate_to(label)         – look up label in semantic map, publish goal
-  list_objects()             – return what the drone can currently see
-  add_detection_class(label) – tell YOLO detector to start looking for label
-
-The node relies on yolo_detector.py publishing /semantic_map and on
-fast_motion_planner.py (or motion_planner.py) accepting /motion_planner/goal.
-
-Subscriptions
--------------
+subscribes to:
   /semantic_map                  (std_msgs/String)       JSON object map
-  mavros/local_position/pose     (geometry_msgs/PoseStamped)  Drone position
+  /mavros/vision_pose/pose     (geometry_msgs/PoseStamped)  Drone position
 
-Publications
-------------
+publishes to:
   /motion_planner/goal           (geometry_msgs/PoseStamped)  Navigation goal
   /yolo_detector/set_classes     (std_msgs/String)       JSON list of classes
   /llm_agent/status              (std_msgs/String)       Status text
 
-Parameters
-----------
-  goal_z_offset  float  Add this to the detected object Z for the goal. Default: 0.0
+params:
+    goal_z_offset -> value to add to Z coordinate of object goals to avoid crashes
 
-Usage
------
-  ros2 run jinglers llm_agent_node.py
-
-Requirements
-------------
-  pip install openai python-dotenv
-  OPENROUTER_API_KEY must be set in .env or environment.
+use:
+    ros2 run jinglers llm_agent_node.py
 """
 
 import json
@@ -54,7 +33,7 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import PoseStamped, Quaternion
 from std_msgs.msg import String
 
-# Import from sibling module (same package directory)
+# import agent utils
 import os as _os
 _here = _os.path.dirname(_os.path.abspath(__file__))
 if _here not in sys.path:
@@ -66,17 +45,11 @@ NAV_KEYWORDS = ('navigating to', 'flying to', 'on its way', 'en route', 'moving 
 NAV_TOOLS    = ('navigate_to', 'navigate_to_position')
 
 
-# ===========================================================================
-# Tkinter GUI
-# ===========================================================================
+# TKINTER GUI
 
 class ChatGUI:
     """
-    Simple Tkinter chat window.
-
-    Runs in its own daemon thread.  GUI events (user submitting a message) are
-    pushed onto `event_queue` so the ROS2 spin thread can process them without
-    blocking.
+    Tkinter chat window, makes a daemon thread
     """
 
     def __init__(self, event_queue: queue.Queue):
@@ -147,9 +120,7 @@ class ChatGUI:
         self._root.mainloop()
 
 
-# ===========================================================================
-# ROS2 Node
-# ===========================================================================
+# ROS2 node
 
 SYSTEM_PROMPT_TEMPLATE = """\
 You are an autonomous drone assistant, called Jingler Bot.  You control a real flying drone.
@@ -196,30 +167,30 @@ class LLMAgentNode(Node):
         self._gui = gui
         self._q   = event_queue
 
-        # ---- Parameters ----
+        # params
         self.declare_parameter('goal_z_offset',   1)
         self.declare_parameter('planning_bounds', [-5.0, 5.0, -5.0, 5.0, 0.0, 3.0])
         self._z_offset        = self.get_parameter('goal_z_offset').value
         self._planning_bounds = self.get_parameter('planning_bounds').value
 
-        # ---- LLM client ----
+        # llm client call
         try:
             self._llm = LLMClient()
         except EnvironmentError as e:
             self.get_logger().error(str(e))
             self._llm = None
 
-        # ---- Shared state ----
+        # shared state
         self._lock          = threading.Lock()
         self._semantic_map: Dict[str, Optional[List[float]]] = {}
         self._drone_pose:   Optional[PoseStamped] = None
         self._conversation: List[Dict] = []   # rolling message history
 
-        # ---- Goal queue (multi-step navigation) ----
+        # goal queue (multi step movements)
         self._goal_queue: List[tuple] = []   # list of (label, x, y, z)
         self._nav_active: bool = False
 
-        # ---- QoS ----
+        # quality of service settings for different topics
         sensor_qos = QoSProfile(
             reliability=ReliabilityPolicy.BEST_EFFORT,
             history=HistoryPolicy.KEEP_LAST,
@@ -231,26 +202,22 @@ class LLMAgentNode(Node):
             depth=10,
         )
 
-        # ---- Subscribers ----
-        self.create_subscription(String,      '/semantic_map',              self._map_cb,    reliable_qos)
-        # self.create_subscription(PoseStamped, 'mavros/local_position/pose', self._pose_cb,   sensor_qos)
+        # subscribers
+        self.create_subscription(String,      '/semantic_map',            self._map_cb,    reliable_qos)
         self.create_subscription(PoseStamped, '/mavros/vision_pose/pose', self._pose_cb,   sensor_qos)
+        self.create_subscription(String,      '/motion_planner/status',   self._status_cb, reliable_qos)
 
-        self.create_subscription(String,      '/motion_planner/status',     self._status_cb, reliable_qos)
-
-        # ---- Publishers ----
+        # publishers
         self._pub_goal    = self.create_publisher(PoseStamped, '/motion_planner/goal',       10)
         self._pub_classes = self.create_publisher(String,      '/yolo_detector/set_classes', 10)
         self._pub_status  = self.create_publisher(String,      '/llm_agent/status',          10)
 
-        # ---- Event timer (polls the GUI queue) ----
+        # event timer (polls the GUI queue)
         self.create_timer(0.05, self._poll_queue)
 
         self.get_logger().info('LLMAgentNode ready.')
 
-    # ------------------------------------------------------------------
-    # ROS2 callbacks
-    # ------------------------------------------------------------------
+    # ros2 callbacks
 
     def _map_cb(self, msg: String) -> None:
         try:
@@ -264,9 +231,7 @@ class LLMAgentNode(Node):
         with self._lock:
             self._drone_pose = msg
 
-    # ------------------------------------------------------------------
-    # GUI event pump
-    # ------------------------------------------------------------------
+    # gui event poller
 
     def _poll_queue(self) -> None:
         try:
@@ -276,17 +241,15 @@ class LLMAgentNode(Node):
         if event == 'user_message':
             threading.Thread(target=self._handle_message, args=(payload,), daemon=True).start()
 
-    # ------------------------------------------------------------------
-    # LLM conversation
-    # ------------------------------------------------------------------
+    # llm conversation handler
 
     def _handle_message(self, user_text: str) -> None:
         self._gui.set_input_enabled(False)
         try:
             self._handle_message_inner(user_text)
         finally:
-            # Keep input locked if the drone is still navigating —
-            # _status_cb will re-enable it when DONE is received.
+            # Keep input locked if the drone is still navigating
+            # _status_cb will re-enable it when DONE is received
             with self._lock:
                 nav_active = self._nav_active
             if not nav_active:
@@ -314,7 +277,7 @@ class LLMAgentNode(Node):
 
         MAX_ROUNDS = 12
         for round_idx in range(MAX_ROUNDS):
-            # Force a tool call on the first round so the model can't skip straight to text.
+            # force a tool call on the first round so the model can't skip straight to text.
             # After that, "auto" lets it decide when to stop.
             tool_choice = "required" if round_idx == 0 else "auto"
             try:
@@ -332,7 +295,7 @@ class LLMAgentNode(Node):
                 is_nav_text = any(w in lowered for w in NAV_KEYWORDS)
 
                 if is_nav_text and not nav_tool_called:
-                    # Model described navigation without ever calling a tool — correct it
+                    # Model described navigation without ever calling a tool, correct it
                     self._gui.append(
                         '[WARN] Model described navigation without calling a tool — retrying...\n',
                         'error',
@@ -363,7 +326,7 @@ class LLMAgentNode(Node):
                 if not any(w in lowered for w in NAV_KEYWORDS):
                     self._gui.append(f'Agent: {assistant_text}\n', 'agent')
 
-            # Append assistant turn (with tool calls) to messages
+            # append assistant turn (with tool calls) to messages
             messages.append({
                 "role":    "assistant",
                 "content": assistant_text or None,
@@ -394,9 +357,7 @@ class LLMAgentNode(Node):
 
         self._set_status('Ready.')
 
-    # ------------------------------------------------------------------
-    # Tool executor
-    # ------------------------------------------------------------------
+    # tool executor
 
     def _execute_tool(self, name: str, args: Dict) -> str:
         if name == 'navigate_to':
@@ -482,10 +443,10 @@ class LLMAgentNode(Node):
                 self._nav_active = False
                 self._goal_queue.clear()
             self.get_logger().warn(f'Motion planner failed: {status}')
-            self._gui.append(f'Agent: Navigation failed — {status}\nYou can try a new command.\n', 'error')
+            self._gui.append(f'Agent: Navigation failed, {status}\nYou can try a new command.\n', 'error')
             self._gui.set_input_enabled(True)
         else:
-            # Suppress per-waypoint chatter; show planning info and first executing line only
+            # show planning info and first executing line only
             if 'Waypoint reached' not in status:
                 self._gui.append(f'  [{status}]\n', 'status')
 
@@ -526,9 +487,7 @@ class LLMAgentNode(Node):
         self._pub_classes.publish(msg)
         return f"Added '{label}' to detection classes: {classes}"
 
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
+    # helper functions
 
     def _build_system_prompt(self, sem_map: Dict, pose: Optional[PoseStamped]) -> str:
         map_text = self._format_map(sem_map, prefix='  - ')
@@ -555,10 +514,6 @@ class LLMAgentNode(Node):
         self._pub_status.publish(msg)
 
 
-# ===========================================================================
-# Entry point
-# ===========================================================================
-
 def main(args=None):
     rclpy.init(args=args)
 
@@ -567,7 +522,7 @@ def main(args=None):
 
     node = LLMAgentNode(gui, event_queue)
 
-    # Tkinter MUST run on the main thread; ROS2 spins in a daemon thread
+    # Tkinter MUST run on the main thread, ROS2 spins in a daemon thread
     ros_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     ros_thread.start()
 
