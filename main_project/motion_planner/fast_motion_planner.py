@@ -1,55 +1,25 @@
 #!/usr/bin/env python3
 """
-fast_motion_planner.py
-======================
-ROS2 node for fast 3-D collision-free path planning using voxel-grid A*.
+A* method motion planner based on the voxel map from pc_to_voxel.py
 
-Since the obstacle map is already a voxel grid, we can run A* directly on
-that grid instead of building an expensive Probabilistic Roadmap each query.
-This gives:
-
-  * No build phase  — planning starts immediately on goal receipt.
-  * O(1) collision lookup  — inflated obstacle set stored as a hash set.
-  * Deterministic  — always finds the optimal path if one exists.
-  * 10-100x faster than PRM for typical indoor/outdoor drone environments.
-
-After the raw grid path is found, an optional greedy shortcutting pass
-removes redundant waypoints by attempting straight-line jumps, reducing
-the number of setpoints sent to MAVROS.
-
-Subscriptions
--------------
+subscribes to:
   /voxel_centres                  (geometry_msgs/PoseArray)
-  mavros/local_position/pose      (geometry_msgs/PoseStamped)
+  /mavros/vision_pose/pose      (geometry_msgs/PoseStamped)
   /motion_planner/goal            (geometry_msgs/PoseStamped)
 
-Publications
-------------
-  mavros/setpoint_position/local  (geometry_msgs/PoseStamped)
+publishes to:
+  /mavros/setpoint_position/local  (geometry_msgs/PoseStamped)
   /motion_planner/path            (nav_msgs/Path)
   /motion_planner/status          (std_msgs/String)
 
-Parameters
-----------
-  safety_margin      float   Minimum clearance from obstacles [m]. Default: 0.3
-  voxel_size         float   Must match pointcloud_to_voxelmap [m]. Default: 0.1
-  waypoint_thresh    float   Arrival radius [m].                Default: 0.15
-  control_rate       float   Setpoint publish rate [Hz].        Default: 20.0
-  replan_on_update   bool    Replan on each map update.         Default: False
-  shortcut_path      bool    Greedy straight-line shortcutting.  Default: True
-  planning_bounds    list    [xmin,xmax,ymin,ymax,zmin,zmax].
-                             Default: [-5.0, 5.0, -5.0, 5.0, 0.0, 3.0]
+params:
+  safety_margin      minimum distance from obstacles (inflated voxels, set to 0.2)
+  voxel_size         default 0.1m
+  waypoint_thresh    arrival radius (m) default 0.15, same as FT3
+  planning_bounds    xyz coords to limit planner to
 
-Usage
------
-  ros2 run jinglers fast_motion_planner.py
-  ros2 run jinglers fast_motion_planner.py --ros-args \
-      -p safety_margin:=0.4 -p voxel_size:=0.1
-
-  # Send a goal:
-  ros2 topic pub /motion_planner/goal geometry_msgs/PoseStamped \
-      '{header: {frame_id: map}, pose: {position: {x: 2.0, y: 1.0, z: 1.2},
-        orientation: {w: 1.0}}}'
+usage:
+    ros2 run jinglers fast_motion_planner.py --ros-args -p safety_margin:=0.2 -p voxel_size:=0.25 -p planning_bounds:="[-10.0, 10.0, -10.0, 10.0, 0.0, 4.0]"
 """
 
 import math
